@@ -1,0 +1,6 @@
+{
+  "name": "openspec-board",
+  "version": "0.1.0",
+  "description": "A /board pane that shows OpenSpec changes as a kanban board and dispatches the next phase to the main agent or a subagent",
+  "author": { "name": "openspec-board contributors" }
+}
