@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Shows on the board what the agent is doing to a change, from what happens in the session, and records approvals made by the agent after the user's permission.
+Shows on the board what the agent is doing to a change, from what happens in the session.
 
 ## ADDED Requirements
 
@@ -45,8 +45,8 @@ The board SHALL, for a change named in the final `ARGUMENTS:` line of the propos
 - **THEN** the card for `x` shows a running indication for Propose and stays in the column its files give
 
 #### Scenario: Archive by conversation
-- **WHEN** the archive skill runs for a change in Done
-- **THEN** the card shows a running indication until it leaves the board or the state changes
+- **WHEN** the archive skill runs for a change in Review
+- **THEN** the card stays in Review with a running indication until it leaves the active list (it appears in Archived) or the state changes
 
 #### Scenario: Not named
 - **WHEN** one of these skills runs with no change named or an unknown name
@@ -70,22 +70,3 @@ While work is running on a card, the card SHALL show the phase and who does it, 
 #### Scenario: Subagent turn does not count
 - **WHEN** only a subagent turn completes
 - **THEN** the card still shows the running indication
-
-### Requirement: The agent can approve a change only after the user allows it
-The board SHALL give the main agent a tool to approve a change in Review, SHALL make Claude Code ask the user for permission on every call, naming the change, and SHALL record the approval only if the user allows it.
-
-#### Scenario: User allows
-- **WHEN** the user tells the agent to approve change `x`, the agent calls the approval tool for `x`, a card in Review, and the user allows the permission prompt
-- **THEN** the approval is recorded with the change's current task counts and the card moves to Done
-
-#### Scenario: User denies
-- **WHEN** the user denies the permission prompt
-- **THEN** nothing is recorded and the card stays in Review
-
-#### Scenario: Asked every time
-- **WHEN** the agent calls the approval tool
-- **THEN** the permission prompt is shown for that call, and a call the user has not allowed records nothing
-
-#### Scenario: Not in Review
-- **WHEN** the user allows a call for a change that is not in Review, or that does not exist
-- **THEN** the tool returns an error and nothing is recorded

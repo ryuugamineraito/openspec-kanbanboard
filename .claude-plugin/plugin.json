@@ -1,6 +1,6 @@
 {
   "name": "openspec-board",
-  "version": "0.2.0",
-  "description": "A read-only /board pane that shows where each OpenSpec change is (Propose, Apply, Review, Done) and lets you read its documents; you move work by asking the agent",
+  "version": "0.3.0",
+  "description": "A read-only /board pane that shows where each OpenSpec change is (Propose, Apply, Review, Archived) and lets you read its documents; you move work by asking the agent",
   "author": { "name": "ryuugamineraito" }
 }

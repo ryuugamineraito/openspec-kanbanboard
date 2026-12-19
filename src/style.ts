@@ -6,7 +6,6 @@ export const PHASE_COLOR: Record<Column, string> = {
   'Ready to apply': 'cyan',
   Apply: 'yellow',
   Review: 'magenta',
-  Done: 'green',
   Archived: 'gray',
   unsupported: 'red',
 }

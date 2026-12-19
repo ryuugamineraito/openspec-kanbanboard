@@ -1,6 +1,6 @@
 import type { ColumnInput } from './columns.ts'
 
-export type RawCard = Omit<ColumnInput, 'approval'> & { name: string }
+export type RawCard = ColumnInput & { name: string }
 export type Loaded = { error: string | null; noRoot?: boolean; cards: RawCard[] }
 class NoRootError extends Error {}
 
@@ -30,7 +30,10 @@ export async function openspec($: any, args: string[]): Promise<any> {
   }
 }
 
-export async function loadCards($: any, includeArchived: boolean): Promise<Loaded> {
+// shortcut: cap of 5 recent archived, when to upgrade = if users want paging
+const RECENT_ARCHIVED = 5
+
+export async function loadCards($: any, showAllArchived: boolean): Promise<Loaded> {
   try {
     const list = await openspec($, ['list', '--json'])
     const cards: RawCard[] = await Promise.all(
@@ -46,12 +49,11 @@ export async function loadCards($: any, includeArchived: boolean): Promise<Loade
         }
       }),
     )
-    if (includeArchived) {
-      const arch = await openspec($, ['list', '--archived', '--json'])
-      for (const c of arch.changes as any[]) {
-        const name = typeof c === 'string' ? c : c.name
-        cards.push({ name, archived: true, schemaName: 'spec-driven', artifacts: [], completedTasks: 0, totalTasks: 0 })
-      }
+    const arch = await openspec($, ['list', '--archived', '--json'])
+    // Names are date-prefixed, so newest first is name descending.
+    const names = (arch.changes as any[]).map((c) => (typeof c === 'string' ? c : c.name) as string).sort().reverse()
+    for (const name of showAllArchived ? names : names.slice(0, RECENT_ARCHIVED)) {
+      cards.push({ name, archived: true, schemaName: 'spec-driven', artifacts: [], completedTasks: 0, totalTasks: 0 })
     }
     return { error: null, cards }
   } catch (err: any) {

@@ -11,7 +11,8 @@ function fake(handler: (argv: string[]) => any) {
 
 test('parses list and status fields, change name is one argv element', async () => {
   const { $, calls } = fake((argv) =>
-    argv[1] === 'list'
+    argv.includes('--archived') ? ok({ changes: [] })
+    : argv[1] === 'list'
       ? ok({ changes: [{ name: 'a b', completedTasks: 2, totalTasks: 5, status: 'in-progress' }] })
       : ok(status('spec-driven')),
   )
@@ -20,15 +21,15 @@ test('parses list and status fields, change name is one argv element', async () 
   expect(r.cards).toEqual([
     { name: 'a b', archived: false, schemaName: 'spec-driven', artifacts: [{ id: 'proposal', status: 'done' }], completedTasks: 2, totalTasks: 5 },
   ])
-  expect(calls).toEqual([['openspec', 'list', '--json'], ['openspec', 'status', '--change', 'a b', '--json']])
+  expect(calls).toEqual([['openspec', 'list', '--json'], ['openspec', 'status', '--change', 'a b', '--json'], ['openspec', 'list', '--archived', '--json']])
 })
 
-test('archived changes are loaded only when asked', async () => {
-  const h = (argv: string[]) => (argv.includes('--archived') ? ok({ changes: [{ name: 'old' }] }) : ok({ changes: [] }))
-  const a = fake(h)
-  expect((await loadCards(a.$, false)).cards).toEqual([])
-  const r = await loadCards(fake(h).$, true)
-  expect(r.cards.map((c) => [c.name, c.archived])).toEqual([['old', true]])
+test('archived: 5 newest by default (names or objects), all when asked', async () => {
+  const names = Array.from({ length: 7 }, (_, i) => `2026-12-0${i + 1}-x${i}`)
+  const h = (argv: string[]) => (argv.includes('--archived') ? ok({ changes: names.map((n, i) => (i % 2 ? n : { name: n })) }) : ok({ changes: [] }))
+  const recent = await loadCards(fake(h).$, false)
+  expect(recent.cards.map((c) => [c.name, c.archived])).toEqual(names.slice(2).reverse().map((n) => [n, true]))
+  expect((await loadCards(fake(h).$, true)).cards.map((c) => c.name)).toEqual([...names].reverse())
 })
 
 test('non-zero exit code is an error with no cards', async () => {

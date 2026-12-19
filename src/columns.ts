@@ -1,4 +1,4 @@
-export type Column = 'Propose' | 'Ready to apply' | 'Apply' | 'Review' | 'Done' | 'Archived' | 'unsupported'
+export type Column = 'Propose' | 'Ready to apply' | 'Apply' | 'Review' | 'Archived' | 'unsupported'
 
 export type ColumnInput = {
   artifacts: { id: string; status: string }[]
@@ -6,8 +6,6 @@ export type ColumnInput = {
   totalTasks: number
   schemaName: string
   archived: boolean
-  // task counts recorded when the user approved, or none
-  approval?: { completedTasks: number; totalTasks: number } | null
   // a running apply: display-only, draws Ready to apply in Apply
   applyRunning?: boolean
 }
@@ -22,7 +20,5 @@ export function columnFor(c: ColumnInput): Column {
   if (c.schemaName !== 'spec-driven') return 'unsupported'
   if (artifactsDone(c.artifacts) < ARTIFACTS.length) return 'Propose'
   if (c.completedTasks === 0) return c.applyRunning ? 'Apply' : 'Ready to apply'
-  if (c.completedTasks < c.totalTasks) return 'Apply'
-  const a = c.approval
-  return a && a.completedTasks === c.completedTasks && a.totalTasks === c.totalTasks ? 'Done' : 'Review'
+  return c.completedTasks < c.totalTasks ? 'Apply' : 'Review'
 }

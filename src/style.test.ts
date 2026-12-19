@@ -17,7 +17,7 @@ test('bar edge cases', () => {
 })
 
 test('every column has a color', () => {
-  for (const c of ['Propose', 'Ready to apply', 'Apply', 'Review', 'Done', 'Archived', 'unsupported'] as const) {
+  for (const c of ['Propose', 'Ready to apply', 'Apply', 'Review', 'Archived', 'unsupported'] as const) {
     expect(typeof PHASE_COLOR[c]).toBe('string')
   }
 })

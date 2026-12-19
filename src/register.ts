@@ -6,21 +6,20 @@ import { bar, PHASE_COLOR } from './style.ts'
 
 const PANE = 'board'
 const REFRESH_MS = 3000
-const TOOL = 'board_approve'
 // Phase label shown for skills started in conversation (display only).
 const SKILL_LABEL: Record<string, Marker['phase']> = {
   'openspec-apply-change': 'Apply',
   'openspec-propose': 'Propose',
   'openspec-update-change': 'Update',
-  'openspec-sync-specs': 'Done',
-  'openspec-archive-change': 'Done',
+  'openspec-sync-specs': 'Sync',
+  'openspec-archive-change': 'Archive',
 }
-const COLUMNS: Column[] = ['Propose', 'Ready to apply', 'Apply', 'Review', 'Done']
+const COLUMNS: Column[] = ['Propose', 'Ready to apply', 'Apply', 'Review', 'Archived']
 
 type Executor = 'main' | 'subagent'
 type Marker = {
   change: string
-  phase: 'Propose' | 'Update' | 'Apply' | 'Done' // label only; the column never follows it
+  phase: 'Propose' | 'Update' | 'Apply' | 'Sync' | 'Archive' // label only; the column never follows it
   executor: Executor
   startedAt: number
   stateBefore: string
@@ -36,9 +35,9 @@ type Card = {
   totalTasks: number
 }
 
-// Module state: the board is derived, only approvals (in $.store) feed the columns.
+// Module state: the board is derived from the files; $.store holds only transient markers.
 let isOpen = false
-let showArchived = false
+let showAllArchived = false
 let error: string | null = null
 let noRoot = false
 let cards: Card[] | null = null
@@ -114,16 +113,15 @@ function refresh($: any): Promise<void> {
 }
 
 async function refreshOnce($: any): Promise<void> {
-  const loaded = await loadCards($, showArchived)
-  const approvals = ((await $.store.get('approvals')) ?? {}) as Record<string, any>
+  const loaded = await loadCards($, showAllArchived)
   const next: Card[] = loaded.cards.map((c) => ({
-    input: { ...c, approval: approvals[c.name] },
+    input: c,
     name: c.name,
     schemaName: c.schemaName,
     completedTasks: c.completedTasks,
     totalTasks: c.totalTasks,
     artifactsDone: artifactsDone(c.artifacts),
-    column: columnFor({ ...c, approval: approvals[c.name] }),
+    column: columnFor(c),
   }))
   if (!loaded.error) {
     let changed = false
@@ -165,7 +163,7 @@ function ui($: any, e: any) {
     const detail =
       sc === 'Propose' ? `artifacts ${c.artifactsDone}/4`
       : sc === 'Ready to apply' && c.totalTasks === 0 ? 'ready to apply'
-      : ['Apply', 'Review', 'Done'].includes(sc) || (sc === 'Ready to apply' && c.totalTasks > 0) ? `${bar(c.completedTasks, c.totalTasks, 10)} ${c.completedTasks}/${c.totalTasks}`
+      : ['Apply', 'Review'].includes(sc) || (sc === 'Ready to apply' && c.totalTasks > 0) ? `${bar(c.completedTasks, c.totalTasks, 10)} ${c.completedTasks}/${c.totalTasks}`
       : ''
     const openBtn = (box: any) => Button({ key: `open-${c.name}`, onPress: () => openCard($, c), children: [box] })
     return openBtn(Box({
@@ -175,7 +173,7 @@ function ui($: any, e: any) {
       children: [
         T(c.name, { bold: true }),
         ...(detail ? [T(detail, { dimColor: true })] : []),
-        ...(sc === 'Review' ? [T('needs review', { color: PHASE_COLOR.Review, bold: true })] : []),
+        ...(sc === 'Review' ? [T('needs review: ask the agent for changes or to archive', { color: PHASE_COLOR.Review, bold: true })] : []),
         ...(m?.status === 'running' ? [T(`running: ${m.phase} by ${m.executor === 'main' ? 'main agent' : 'subagent'}`, { color: 'yellow' })] : []),
         ...(m?.status === 'noprogress' ? [T(`no progress yet (${m.phase}, ${m.executor})`, { color: 'yellow' })] : []),
       ],
@@ -204,28 +202,19 @@ function ui($: any, e: any) {
         flexDirection: 'row',
         columnGap: 2,
         children: [
-          Button({ key: 'toggle-archived', label: showArchived ? 'Hide archived' : 'Show archived', onPress: () => { showArchived = !showArchived; redraw($); void refresh($) } }),
+          Button({ key: 'toggle-archived', label: showAllArchived ? 'Show recent archived' : 'Show all archived', onPress: () => { showAllArchived = !showAllArchived; redraw($); void refresh($) } }),
           Button({ key: 'reload', label: 'Refresh', onPress: () => void refresh($) }),
         ],
       }),
       ...(error ? [T(error, { color: 'red' })] : []),
       ...(noRoot ? [T('Ask the agent to run `openspec init`.', { dimColor: true })] : []),
       ...(cards && !error && list.length === 0 ? [T('No changes.', { dimColor: true })] : []),
-      Box({ flexDirection: wide ? 'row' : 'column', children: [...COLUMNS.map(col), ...(showArchived ? [col('Archived')] : [])] }),
+      Box({ flexDirection: wide ? 'row' : 'column', children: COLUMNS.map(col) }),
       ...(unsupported.length
         ? [T('Unsupported', { bold: true }), ...unsupported.map((c) => Button({ key: `open-${c.name}`, onPress: () => openCard($, c), children: [T(`${c.name} (unsupported schema: ${c.schemaName})`, { dimColor: true })] }))]
         : []),
     ],
   })
-}
-
-// The one approval write: used only by the board_approve tool, after Claude Code's permission prompt.
-async function recordApproval($: any, c: Card) {
-  const approvals = ((await $.store.get('approvals')) ?? {}) as Record<string, any>
-  approvals[c.name] = { change: c.name, completedTasks: c.completedTasks, totalTasks: c.totalTasks, approvedAt: new Date().toISOString() }
-  await $.store.set('approvals', approvals)
-  await refresh($)
-  redraw($)
 }
 
 // Work seen in conversation: mark the named change (keeps a running marker, replaces a noprogress one).
@@ -261,14 +250,6 @@ export function register(on: any, options?: any) {
     try {
       await $.command.register({ name: 'board', description: 'Show OpenSpec changes as a kanban board' })
     } catch {}
-    try {
-      await $.tool.register({
-        name: TOOL,
-        description:
-          'Ask the user to approve an OpenSpec change that is in Review on the board. Call it ONLY when the user asked you to approve the change. Claude Code asks the user for permission first; the approval is recorded only if they allow the call.',
-        inputSchema: { type: 'object', properties: { change: { type: 'string', description: 'The change name' } }, required: ['change'] },
-      })
-    } catch {}
     return next(e)
   })
 
@@ -296,24 +277,6 @@ export function register(on: any, options?: any) {
       return next(e)
     })
   }
-
-  // $.tool.register finding (types: Tool.register, ToolSpec): it only declares name, description and inputSchema; the call is
-  // served by a hook on { tool: 'mcp__<plugin>__board_approve' } at tool.run, which receives the same `$`, so the handler CAN
-  // open the pane ($.ui.open) and redraw. No toast/pending-flag fallback is needed. { deny: text } is the error result.
-  // Every call asks the user (Claude Code's permission prompt); a permissive mode or an always-allow rule may skip it (unverified).
-  on('tool.check', { tool: `mcp__openspec-board__${TOOL}` }, async (_$: any, e: any) => ({
-    decision: 'ask',
-    reason: `Approve ${(e.input as any)?.change} on the board?`,
-  }))
-
-  on('tool.run', { tool: `mcp__openspec-board__${TOOL}` }, async ($: any, e: any) => {
-    await refresh($)
-    const card = cards?.find((c) => c.name === e.change)
-    if (!card) return { deny: `Unknown change: ${e.change}` }
-    if (card.column !== 'Review') return { deny: `${card.name} is not in Review (it is in ${card.column}); only Review changes can be approved.` }
-    await recordApproval($, card) // reached only after tool.check's ask was allowed
-    return { result: `approved ${card.name}` }
-  })
 
   on('agent.spawn', async ($: any, e: any, next: any) => {
     void detectAndMark($, (n) => changeFromSpawnPrompt(e.prompt, n), () => String(e.prompt).includes('openspec-apply-change'), 'subagent', 'Apply')

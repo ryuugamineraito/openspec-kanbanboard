@@ -16,18 +16,11 @@ test('Ready to apply: artifacts done, no tasks complete, also with zero tasks', 
 test('Apply when some but not all tasks are complete', () => {
   expect(columnFor({ ...base, completedTasks: 2, totalTasks: 5 })).toBe('Apply')
 })
-test('Review when all complete and no approval', () => {
+test('no Done column: all complete is Review regardless of anything', () => {
   expect(columnFor({ ...base, completedTasks: 5, totalTasks: 5 })).toBe('Review')
-  expect(columnFor({ ...base, completedTasks: 5, totalTasks: 5, approval: null })).toBe('Review')
-})
-test('Done when approved with matching counts', () => {
-  const approval = { completedTasks: 5, totalTasks: 5 }
-  expect(columnFor({ ...base, completedTasks: 5, totalTasks: 5, approval })).toBe('Done')
-})
-test('approval with a changed total is stale', () => {
-  const approval = { completedTasks: 5, totalTasks: 5 }
-  expect(columnFor({ ...base, completedTasks: 5, totalTasks: 6, approval })).toBe('Apply')
-  expect(columnFor({ ...base, completedTasks: 6, totalTasks: 6, approval })).toBe('Review')
+  expect(columnFor({ ...base, completedTasks: 5, totalTasks: 5, approval: { completedTasks: 5, totalTasks: 5 } } as any)).toBe('Review')
+  expect(columnFor({ ...base, completedTasks: 6, totalTasks: 6 })).toBe('Review')
+  expect(columnFor({ ...base, completedTasks: 5, totalTasks: 6 })).toBe('Apply') // a task added: back to Apply
 })
 test('Archived and unsupported schema', () => {
   expect(columnFor({ ...base, archived: true })).toBe('Archived')
@@ -40,8 +33,6 @@ test('applyRunning moves only Ready to apply to Apply', () => {
   expect(columnFor({ ...base, artifacts, totalTasks: 3, applyRunning: true })).toBe('Propose')
   expect(columnFor({ ...base, completedTasks: 2, totalTasks: 5, applyRunning: true })).toBe('Apply')
   expect(columnFor({ ...base, completedTasks: 5, totalTasks: 5, applyRunning: true })).toBe('Review')
-  const approval = { completedTasks: 5, totalTasks: 5 }
-  expect(columnFor({ ...base, completedTasks: 5, totalTasks: 5, approval, applyRunning: true })).toBe('Done')
   expect(columnFor({ ...base, archived: true, applyRunning: true })).toBe('Archived')
   expect(columnFor({ ...base, schemaName: 'other', applyRunning: true })).toBe('unsupported')
 })

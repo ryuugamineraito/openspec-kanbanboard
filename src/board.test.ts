@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { columnTexts, PANE, setup } from './testkit.ts'
+import { columnTexts, PANE, setup, texts } from './testkit.ts'
 
 test('/board opens a pane titled "OpenSpec board" and the command is registered', async ($, on) => {
   const t = setup(on)
@@ -45,18 +45,19 @@ test('missing openspec shows an error instead of an empty board', async ($, on) 
   expect(await ui.find({ type: 'Text', text: 'No changes.' })).toBeUndefined()
 })
 
-test('archived column appears only after the toggle', async ($, on) => {
+test('Archived is visible by default with the 5 newest; the toggle shows all', async ($, on) => {
   const t = setup(on)
   t.projects.beta = { completed: 2, total: 5 }
-  t.archived.push('old-one')
+  for (let i = 1; i <= 7; i++) t.archived.push(`2026-12-0${i}-c${i}`)
   await $.command.run({ command: 'board', args: '' })
   const ui = await $.ui.mount(PANE)
-  expect(await ui.find({ type: 'Text', text: 'old-one' })).toBeUndefined()
-  expect(columnTexts(await ui.drawn(), 'Archived')).toBe(null)
+  expect(columnTexts(await ui.drawn(), 'Archived')).toEqual(['Archived (5)', ...[7, 6, 5, 4, 3].map((i) => `2026-12-0${i}-c${i}`)])
   await ui.press({ key: 'toggle-archived' })
-  expect(columnTexts(await ui.drawn(), 'Archived')).toEqual(['Archived (1)', 'old-one'])
+  expect(columnTexts(await ui.drawn(), 'Archived')![0]).toBe('Archived (7)')
+  expect(texts(await ui.drawn())).toContain('Show recent archived')
   await ui.press({ key: 'toggle-archived' })
-  expect(await ui.find({ type: 'Text', text: 'old-one' })).toBeUndefined()
+  expect(columnTexts(await ui.drawn(), 'Archived')![0]).toBe('Archived (5)')
+  expect(texts(await ui.drawn())).toContain('Show all archived')
 })
 
 test('no root shows the CLI message and a hint to ask the agent, with no init action', async ($, on) => {
@@ -86,6 +87,16 @@ test('cards show a progress bar with x/y, Review says needs review, headers name
   const ui = await $.ui.mount(PANE)
   const tree = await ui.drawn()
   expect(columnTexts(tree, 'Apply')).toContain('####...... 3/8')
-  expect(columnTexts(tree, 'Review')).toEqual(['Review (1)', 'gamma', '########## 2/2', 'needs review'])
-  for (const n of ['Propose', 'Ready to apply', 'Apply', 'Review', 'Done']) expect(columnTexts(tree, n)[0]).toMatch(new RegExp(`^${n} \\(\\d+\\)$`))
+  expect(columnTexts(tree, 'Review')).toEqual(['Review (1)', 'gamma', '########## 2/2', 'needs review: ask the agent for changes or to archive'])
+  for (const n of ['Propose', 'Ready to apply', 'Apply', 'Review', 'Archived']) expect(columnTexts(tree, n)[0]).toMatch(new RegExp(`^${n} \\(\\d+\\)$`))
+})
+
+test('registering exposes no tool', async ($, on) => {
+  setup(on)
+  mock.clock(on)
+  on('session.start', () => ({ cwd: '/work' }))
+  let tools = 0
+  on('tool.register', () => (tools++, { value: undefined }))
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  expect(tools).toBe(0)
 })

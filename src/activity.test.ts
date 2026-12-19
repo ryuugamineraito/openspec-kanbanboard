@@ -62,19 +62,6 @@ test('an apply marker never moves a Review card', async ($, on) => {
   expect(await card(ui, 'Apply')).not.toContain('beta')
 })
 
-test('an approval goes stale when a task is added', async ($, on) => {
-  const { t, ui } = await open($, on, 3, 3)
-  t.store.set('approvals', { beta: { change: 'beta', completedTasks: 3, totalTasks: 3, approvedAt: 'x' } })
-  await $.turn.complete(DONE)
-  expect(await card(ui, 'Done')).toContain('beta')
-  t.projects.beta.total = 4
-  await $.turn.complete(DONE)
-  expect(await card(ui, 'Apply')).toContain('beta')
-  t.projects.beta.completed = 4
-  await $.turn.complete(DONE)
-  expect(await card(ui, 'Review')).toContain('beta') // old approval (3/3) ignored
-})
-
 test('the pane is read-only: no phase, approve or initialize action, only display and document-view buttons', async ($, on) => {
   const { t, ui } = await open($, on, 3, 3)
   t.projects.a = { done: 2, completed: 0, total: 0 }
@@ -169,8 +156,8 @@ test('a stale no-progress marker is replaced; a running one is kept', async ($, 
 const OTHER: [string, string, string][] = [
   ['openspec-propose', 'Propose', 'Review'],
   ['openspec-update-change', 'Update', 'Review'],
-  ['openspec-sync-specs', 'Done', 'Review'],
-  ['openspec-archive-change', 'Done', 'Review'],
+  ['openspec-sync-specs', 'Sync', 'Review'],
+  ['openspec-archive-change', 'Archive', 'Review'],
 ]
 for (const [skill, label, col] of OTHER) {
   test(`${skill} marks only the named card as running ${label} and never moves it`, async ($, on) => {
@@ -207,53 +194,4 @@ test('archive: the marker clears when the card disappears', async ($, on) => {
   await ui.press({ key: 'reload' })
   await flush()
   expect(t.store.get('markers')).toEqual({})
-})
-
-// board_approve
-const TOOL = 'mcp__openspec-board__board_approve'
-async function openTool($: any, on: any, completed: number, total: number, closed = false, answer: 'allow' | 'deny' = 'allow') {
-  on('turn.complete', () => ({ text: '' }))
-  // Stands for the person answering Claude Code's permission prompt (the tool.check ask)
-  on('classic.PermissionRequest', () => ({ decision: answer === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: 'no' } }))
-  const t = setup(on)
-  mock.clock(on)
-  on('session.start', () => ({ cwd: '/work' }))
-  t.projects.beta = { completed, total }
-  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
-  if (!closed) await $.command.run({ command: 'board', args: '' })
-  return { t, ui: await $.ui.mount(PANE) }
-}
-
-test('tool.check asks and names the change', async ($, on) => {
-  await openTool($, on, 3, 3)
-  const v: any = await $.tool.check({ tool: TOOL, input: { change: 'beta' } })
-  expect(v.decision).toBe('ask')
-  expect(v.reason).toBe('Approve beta on the board?')
-})
-
-test('an allowed board_approve call records the approval and the card is in Done', async ($, on) => {
-  const { t, ui } = await openTool($, on, 3, 3)
-  const r: any = await $.tool.call({ tool: TOOL, change: 'beta' })
-  expect(r.isError).toBeFalsy()
-  expect(JSON.stringify(r)).toContain('approved beta')
-    expect((t.store.get('approvals') as any).beta).toMatchObject({ change: 'beta', completedTasks: 3, totalTasks: 3 })
-  expect(await card(ui, 'Done')).toContain('beta')
-})
-
-test('a denied call never reaches the handler and records nothing', async ($, on) => {
-  const { t, ui } = await openTool($, on, 3, 3, false, 'deny')
-  const r: any = await $.tool.call({ tool: TOOL, change: 'beta' })
-  expect(r.isError).toBe(true)
-  expect(t.store.get('approvals')).toBeUndefined()
-  expect(await card(ui, 'Review')).toContain('beta')
-})
-
-test('board_approve returns an error for a non-Review or unknown change and records nothing', async ($, on) => {
-  const { t, ui } = await openTool($, on, 2, 5)
-  const a: any = await $.tool.call({ tool: TOOL, change: 'beta' })
-  const b: any = await $.tool.call({ tool: TOOL, change: 'nope' })
-  expect(a.isError && b.isError).toBe(true)
-  expect(a.text).toContain('not in Review')
-  expect(b.text).toContain('Unknown change')
-    expect(t.store.get('approvals')).toBeUndefined()
 })
