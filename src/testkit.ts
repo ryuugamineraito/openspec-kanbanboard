@@ -9,29 +9,27 @@ export const PANE = {
 } as const
 
 const ids = ['proposal', 'specs', 'design', 'tasks']
-export type Fake = { schemaName?: string; done?: number; completed: number; total: number }
+// docs: relative path -> file text (default: proposal, design, tasks and one spec); broken: listed by the CLI but unreadable.
+export type Fake = { schemaName?: string; done?: number; completed: number; total: number; docs?: Record<string, string>; broken?: string[] }
+const rel = ['proposal.md', 'design.md', 'tasks.md', 'specs/cap/spec.md']
+const rootOf = (n: string) => `/work/openspec/changes/${n}`
 
-export function setup(on: any, opts: { submit?: (text: string) => any } = {}) {
+export function setup(on: any) {
   const projects: Record<string, Fake> = {}
   const archived: string[] = []
   const calls: string[][] = []
+  const reads: string[] = []
   const store = new Map<string, unknown>()
-  const submitted: string[] = []
   const opened: any[] = []
   const registered: any[] = []
   let missing = false
   let noRoot = false
-  let initResult: any = { exitCode: 0, stdout: '', stderr: '' }
   const artifacts = (n: number) => ids.map((id, i) => ({ id, status: i < n ? 'done' : 'ready', requires: [] }))
 
   on('process.run', (_$: any, e: any) => {
     calls.push(e.argv)
     if (missing) return { deny: 'spawn openspec ENOENT' }
     const [, cmd, a, b] = e.argv
-    if (cmd === 'init') {
-      if (initResult.exitCode === 0) noRoot = false
-      return { value: initResult }
-    }
     if (noRoot) {
       const st = [{ severity: 'error', code: 'no_openspec_root', message: 'No OpenSpec root found from the current directory.', fix: 'Run openspec init to create a root here.' }]
       return { value: { exitCode: 1, stdout: JSON.stringify({ changes: [], root: null, status: st }), stderr: '' } }
@@ -41,7 +39,25 @@ export function setup(on: any, opts: { submit?: (text: string) => any } = {}) {
     if (cmd === 'list')
       return out({ changes: Object.entries(projects).map(([name, p]) => ({ name, completedTasks: p.completed, totalTasks: p.total })) })
     const p = projects[b]
-    return out({ schemaName: p.schemaName ?? 'spec-driven', artifacts: artifacts(p.done ?? 4) })
+    p.docs ??= Object.fromEntries(rel.map((r) => [r, `# ${b} ${r}`]))
+    const root = rootOf(b)
+    const listed = (f: (r: string) => boolean) => [...Object.keys(p.docs), ...(p.broken ?? [])].filter(f).map((r) => `${root}/${r}`)
+    const art = (id: string, f: (r: string) => boolean) => [id, { existingOutputPaths: listed(f) }]
+    const artifactPaths = Object.fromEntries([
+      art('proposal', (r) => r === 'proposal.md'),
+      art('design', (r) => r === 'design.md'),
+      art('tasks', (r) => r === 'tasks.md'),
+      art('specs', (r) => r.startsWith('specs/')),
+    ])
+    return out({ schemaName: p.schemaName ?? 'spec-driven', artifacts: artifacts(p.done ?? 4), changeRoot: root, artifactPaths })
+  })
+  on('fs.read', (_$: any, e: any) => {
+    reads.push(e.path)
+    for (const [n, p] of Object.entries(projects)) {
+      const r = e.path.startsWith(rootOf(n) + '/') && p.docs?.[e.path.slice(rootOf(n).length + 1)]
+      if (typeof r === 'string') return { value: r }
+    }
+    return { deny: 'ENOENT: no such file' }
   })
   on('session.cwd', () => ({ value: '/work' }))
   on('store.get', (_$: any, e: any) => ({ value: store.get(e.key) }))
@@ -50,17 +66,13 @@ export function setup(on: any, opts: { submit?: (text: string) => any } = {}) {
   on('command.register', (_$: any, e: any) => (registered.push(e), { value: undefined }))
   on('ui.open', (_$: any, e: any) => (opened.push(e), { value: { isPlaced: true } }))
   on('ui.close', () => ({ value: undefined }))
-  on('prompt.submit', async (_$: any, e: any) => {
-    submitted.push(e.text)
-    return opts.submit ? opts.submit(e.text) : { text: e.text }
-  })
-  return { registered, projects, archived, calls, store, submitted, opened, setMissing: (v: boolean) => (missing = v), setNoRoot: (v: boolean) => (noRoot = v), setInit: (r: any) => (initResult = r) }
+  return { reads, registered, projects, archived, calls, store, opened, setMissing: (v: boolean) => (missing = v), setNoRoot: (v: boolean) => (noRoot = v) }
 }
 
 // All Text strings under a drawn node, depth first.
 export function texts(node: any): string[] {
   if (typeof node === 'string') return [node]
-  if (node?.type === 'Button') return [node.props.label]
+  if (node?.type === 'Button' && !node.children?.length) return [node.props.label]
   return (node?.children ?? []).flatMap(texts)
 }
 

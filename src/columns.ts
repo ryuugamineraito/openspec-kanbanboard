@@ -8,7 +8,7 @@ export type ColumnInput = {
   archived: boolean
   // task counts recorded when the user approved, or none
   approval?: { completedTasks: number; totalTasks: number } | null
-  // a running apply or request-changes dispatch: display-only, draws Ready to apply or Review in Apply
+  // a running apply: display-only, draws Ready to apply in Apply
   applyRunning?: boolean
 }
 
@@ -24,5 +24,5 @@ export function columnFor(c: ColumnInput): Column {
   if (c.completedTasks === 0) return c.applyRunning ? 'Apply' : 'Ready to apply'
   if (c.completedTasks < c.totalTasks) return 'Apply'
   const a = c.approval
-  return a && a.completedTasks === c.completedTasks && a.totalTasks === c.totalTasks ? 'Done' : c.applyRunning ? 'Apply' : 'Review'
+  return a && a.completedTasks === c.completedTasks && a.totalTasks === c.totalTasks ? 'Done' : 'Review'
 }

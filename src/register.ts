@@ -1,13 +1,15 @@
 import { artifactsDone, columnFor, type Column, type ColumnInput } from './columns.ts'
 import { changeFromSkillText, changeFromSpawnPrompt } from './detect.ts'
-import { dispatchText, phaseFor, PHASES, type Executor, type Phase } from './dispatch.ts'
-import { INIT_ARGV, loadCards, runInit } from './openspec.ts'
+import { loadTabs, readDoc, type Tab } from './docs.ts'
+import { loadCards } from './openspec.ts'
+import { bar, PHASE_COLOR } from './style.ts'
 
 const PANE = 'board'
 const REFRESH_MS = 3000
 const TOOL = 'board_approve'
 // Phase label shown for skills started in conversation (display only).
 const SKILL_LABEL: Record<string, Marker['phase']> = {
+  'openspec-apply-change': 'Apply',
   'openspec-propose': 'Propose',
   'openspec-update-change': 'Update',
   'openspec-sync-specs': 'Done',
@@ -15,68 +17,100 @@ const SKILL_LABEL: Record<string, Marker['phase']> = {
 }
 const COLUMNS: Column[] = ['Propose', 'Ready to apply', 'Apply', 'Review', 'Done']
 
+type Executor = 'main' | 'subagent'
 type Marker = {
   change: string
-  phase: Phase | 'Update' // label only for phases started in conversation; the column never follows it
+  phase: 'Propose' | 'Update' | 'Apply' | 'Done' // label only; the column never follows it
   executor: Executor
   startedAt: number
   stateBefore: string
-  status: 'running' | 'noprogress' | 'refused'
-  begun: boolean // $.prompt.submit resolved, i.e. the turn started
-  reason?: string
+  status: 'running' | 'noprogress'
 }
 type Card = {
   name: string
-  column: Column // derived from files only; markers and dispatch compare against this
+  column: Column // derived from files only; markers compare against this
   input: ColumnInput // lets the pane redraw the column with applyRunning
   schemaName: string
   artifactsDone: number
   completedTasks: number
   totalTasks: number
 }
-type Mode = { kind: 'dispatch' | 'approve'; card: Card; executor: Executor; feedback: string; isReview: boolean }
 
 // Module state: the board is derived, only approvals (in $.store) feed the columns.
 let isOpen = false
 let showArchived = false
 let error: string | null = null
 let noRoot = false
-let initCwd: string | null = null // set while the init confirm view is shown
-let initError = ''
 let cards: Card[] | null = null
 let markers: Record<string, Marker> = {}
-let mode: Mode | null = null
-let notice = ''
 let turnPending = false
 let signature = ''
 let busy = false
 let again = false
+// Document view (same pane). `fixed`: archived/unsupported, nothing to load or re-read.
+type Detail = { name: string; tabs: Tab[]; sel: number; body: { text: string; error: boolean }; fixed?: boolean }
+let detail: Detail | null = null
 
 const sigOf = (c: Card) => JSON.stringify([c.column, c.completedTasks, c.totalTasks, c.artifactsDone])
-// A running apply (Ready to apply card) or request-changes (Review card) is drawn in Apply; other markers never move a card.
+// A running apply on a Ready to apply card is drawn in Apply; other markers never move a card.
 // The marker keeps comparing sigOf (files-only column), so this display override cannot clear it.
-const shown = (c: Card, m?: Marker) =>
-  columnFor({
-    ...c.input,
-    applyRunning: m?.status === 'running' && (c.column === 'Review' ? m.phase === 'Review' : m.phase === 'Ready to apply' || m.phase === 'Apply'),
-  })
+const shown = (c: Card, m?: Marker) => columnFor({ ...c.input, applyRunning: m?.status === 'running' && m.phase === 'Apply' && c.column === 'Ready to apply' })
+// Reads the tab list and the selected file again; a late answer for a closed or changed view is dropped.
+async function loadDetail($: any, name: string, keepLabel?: string) {
+  let next: Omit<Detail, 'name'>
+  try {
+    const tabs = await loadTabs($, name)
+    const sel = Math.max(0, tabs.findIndex((t) => t.label === keepLabel))
+    next = { tabs, sel, body: tabs.length ? await readDoc($, tabs[sel].path) : { text: 'No documents yet.', error: false } }
+  } catch (err: any) {
+    next = { tabs: [], sel: 0, body: { text: String(err?.message ?? err), error: true } }
+  }
+  if (detail?.name === name && !detail.fixed) detail = { name, ...next }
+}
+
+async function openCard($: any, c: Card) {
+  if (c.column === 'Archived' || c.column === 'unsupported') {
+    const what = c.column === 'Archived' ? 'archived changes' : 'changes with an unsupported schema'
+    detail = { name: c.name, tabs: [], sel: 0, fixed: true, body: { text: `Documents are not shown for ${what}.`, error: false } }
+    return redraw($)
+  }
+  detail = { name: c.name, tabs: [], sel: 0, body: { text: 'Loading...', error: false } }
+  redraw($)
+  await loadDetail($, c.name)
+  redraw($)
+}
+
+async function selectTab($: any, i: number) {
+  const d = detail
+  if (!d?.tabs[i]) return
+  d.sel = i
+  const body = await readDoc($, d.tabs[i].path)
+  if (detail === d && d.sel === i) d.body = body
+  redraw($)
+}
+
 const redraw = ($: any) => $.ui.invalidate('ui.render')
 const saveMarkers = ($: any) => $.store.set('markers', markers)
 
-async function refresh($: any): Promise<void> {
+let inflight: Promise<void> | null = null
+// A call during a refresh asks for one more pass and waits for the whole run.
+function refresh($: any): Promise<void> {
   if (busy) {
     again = true
-    return
+    return inflight!
   }
   busy = true
-  try {
-    do {
-      again = false
-      await refreshOnce($)
-    } while (again)
-  } finally {
-    busy = false
-  }
+  inflight = (async () => {
+    try {
+      do {
+        again = false
+        await refreshOnce($)
+      } while (again)
+    } finally {
+      busy = false
+    }
+  })()
+  return inflight
 }
 
 async function refreshOnce($: any): Promise<void> {
@@ -98,7 +132,7 @@ async function refreshOnce($: any): Promise<void> {
       if (!card || sigOf(card) !== m.stateBefore) {
         delete markers[m.change] // state moved (or the change is gone): the marker's job is done
         changed = true
-      } else if (turnPending && m.status === 'running' && m.begun) {
+      } else if (turnPending && m.status === 'running') {
         m.status = 'noprogress'
         changed = true
       }
@@ -109,7 +143,9 @@ async function refreshOnce($: any): Promise<void> {
   error = loaded.error
   noRoot = !!loaded.noRoot
   cards = next
-  const sig = JSON.stringify([error, noRoot, initError, initCwd, cards, markers, mode, notice])
+  // The open view keeps its tab; the selected file is read again so ticked tasks show.
+  if (detail && !detail.fixed) await loadDetail($, detail.name, detail.tabs[detail.sel]?.label)
+  const sig = JSON.stringify([error, noRoot, cards, markers, detail])
   if (sig !== signature) {
     signature = sig
     redraw($)
@@ -117,68 +153,48 @@ async function refreshOnce($: any): Promise<void> {
 }
 
 function ui($: any, e: any) {
-  const { Box, Text, Button, Select, Input } = $.ui.resolve(e)
+  const { Box, Text, Button, Markdown } = $.ui.resolve(e)
   const T = (s: string, p: any = {}) => Text({ children: [s], wrap: 'truncate', ...p })
-  const set = (fn: () => void) => () => {
-    fn()
-    redraw($)
-  }
-
-  if (initCwd !== null) {
-    return Box({
-      flexDirection: 'column',
-      children: [
-        T('Initialize OpenSpec here?', { bold: true }),
-        T('Folder: ' + initCwd),
-        T('Command: ' + INIT_ARGV.join(' ')),
-        Box({
-          flexDirection: 'row',
-          columnGap: 2,
-          children: [
-            Button({ key: 'init-confirm', label: 'Confirm', onPress: () => void confirmInit($) }),
-            Button({ key: 'init-cancel', label: 'Cancel', onPress: set(() => { initCwd = null }) }),
-          ],
-        }),
-      ],
-    })
-  }
-  if (mode) return dialog($, { Box, Button, Select, Input }, T, set)
 
   const wide = (e.props?.bodyColumns ?? 0) >= 100
   const width = wide ? Math.floor((e.props.bodyColumns - 2) / COLUMNS.length) : undefined
   const list = cards ?? []
   const card = (c: Card) => {
     const m = markers[c.name]
-    const phase = phaseFor(c.column)
     const sc = shown(c, m)
     const detail =
       sc === 'Propose' ? `artifacts ${c.artifactsDone}/4`
-      : sc === 'Ready to apply' ? 'ready to apply'
-      : ['Apply', 'Review', 'Done'].includes(sc) ? `tasks ${c.completedTasks}/${c.totalTasks}`
+      : sc === 'Ready to apply' && c.totalTasks === 0 ? 'ready to apply'
+      : ['Apply', 'Review', 'Done'].includes(sc) || (sc === 'Ready to apply' && c.totalTasks > 0) ? `${bar(c.completedTasks, c.totalTasks, 10)} ${c.completedTasks}/${c.totalTasks}`
       : ''
-    const act = (label: string, key: string, kind: 'dispatch' | 'approve') =>
-      Button({
-        key: key + '-' + c.name,
-        label,
-        onPress: () => request($, c, kind),
-      })
-    return Box({
+    const openBtn = (box: any) => Button({ key: `open-${c.name}`, onPress: () => openCard($, c), children: [box] })
+    return openBtn(Box({
       flexDirection: 'column',
       borderStyle: 'round',
+      borderColor: PHASE_COLOR[sc],
       children: [
         T(c.name, { bold: true }),
         ...(detail ? [T(detail, { dimColor: true })] : []),
+        ...(sc === 'Review' ? [T('needs review', { color: PHASE_COLOR.Review, bold: true })] : []),
         ...(m?.status === 'running' ? [T(`running: ${m.phase} by ${m.executor === 'main' ? 'main agent' : 'subagent'}`, { color: 'yellow' })] : []),
         ...(m?.status === 'noprogress' ? [T(`no progress yet (${m.phase}, ${m.executor})`, { color: 'yellow' })] : []),
-        ...(m?.status === 'refused' ? [T('dispatch refused: ' + m.reason, { color: 'red' })] : []),
-        ...(phase ? [act(PHASES[phase], 'act', 'dispatch')] : []),
-        ...(c.column === 'Review' ? [act('Approve', 'approve', 'approve')] : []),
       ],
-    })
+    }))
   }
   const col = (name: Column) => {
     const cs = list.filter((c) => shown(c, markers[c.name]) === name)
-    return Box({ flexDirection: 'column', width, children: [T(`${name} (${cs.length})`, { bold: true }), ...cs.map(card)] })
+    return Box({ flexDirection: 'column', width, children: [T(`${name} (${cs.length})`, { bold: true, color: PHASE_COLOR[name] }), ...cs.map(card)] })
+  }
+  if (detail) {
+    const d = detail
+    return Box({
+      flexDirection: 'column',
+      children: [
+        Box({ flexDirection: 'row', columnGap: 2, children: [Button({ key: 'back', label: 'Back', onPress: () => { detail = null; redraw($) } }), T(d.name, { bold: true })] }),
+        Box({ flexDirection: 'row', columnGap: 2, children: d.tabs.map((t, i) => Button({ key: `tab-${i}`, label: i === d.sel ? `[${t.label}]` : t.label, onPress: () => selectTab($, i) })) }),
+        Box({ overflowY: 'scroll', paddingRight: 3, children: [d.body.error ? T(d.body.text, { color: 'red', wrap: 'wrap' }) : d.tabs.length ? Markdown({ text: d.body.text }) : T(d.body.text, { dimColor: true, wrap: 'wrap' })] }),
+      ],
+    })
   }
   const unsupported = list.filter((c) => c.column === 'unsupported')
   return Box({
@@ -188,103 +204,22 @@ function ui($: any, e: any) {
         flexDirection: 'row',
         columnGap: 2,
         children: [
-          Button({ key: 'toggle-archived', label: showArchived ? 'Hide archived' : 'Show archived', onPress: set(() => { showArchived = !showArchived; void refresh($) }) }),
+          Button({ key: 'toggle-archived', label: showArchived ? 'Hide archived' : 'Show archived', onPress: () => { showArchived = !showArchived; redraw($); void refresh($) } }),
           Button({ key: 'reload', label: 'Refresh', onPress: () => void refresh($) }),
         ],
       }),
-      ...(notice ? [T(notice, { color: 'yellow' })] : []),
       ...(error ? [T(error, { color: 'red' })] : []),
-      ...(noRoot
-        ? [
-            ...(initError ? [T('Initialization failed: ' + initError, { color: 'red' })] : []),
-            Button({ key: 'init', label: 'Initialize OpenSpec here', onPress: () => void startInit($) }),
-          ]
-        : []),
+      ...(noRoot ? [T('Ask the agent to run `openspec init`.', { dimColor: true })] : []),
       ...(cards && !error && list.length === 0 ? [T('No changes.', { dimColor: true })] : []),
       Box({ flexDirection: wide ? 'row' : 'column', children: [...COLUMNS.map(col), ...(showArchived ? [col('Archived')] : [])] }),
       ...(unsupported.length
-        ? [T('Unsupported', { bold: true }), ...unsupported.map((c) => T(`${c.name} (unsupported schema: ${c.schemaName})`, { dimColor: true }))]
+        ? [T('Unsupported', { bold: true }), ...unsupported.map((c) => Button({ key: `open-${c.name}`, onPress: () => openCard($, c), children: [T(`${c.name} (unsupported schema: ${c.schemaName})`, { dimColor: true })] }))]
         : []),
     ],
   })
 }
 
-function dialog($: any, { Box, Button, Select, Input }: any, T: any, set: (fn: () => void) => () => void) {
-  const m = mode!
-  const c = m.card
-  if (m.kind === 'approve') {
-    return Box({
-      flexDirection: 'column',
-      children: [
-        T(`Approve ${c.name}? ${c.completedTasks}/${c.totalTasks} tasks complete.`, { bold: true }),
-        Box({
-          flexDirection: 'row',
-          columnGap: 2,
-          children: [
-            Button({ key: 'confirm', label: 'Confirm approval', onPress: () => void approve($) }),
-            Button({ key: 'cancel', label: 'Cancel', onPress: set(() => { mode = null }) }),
-          ],
-        }),
-      ],
-    })
-  }
-  const phase = phaseFor(c.column)!
-  return Box({
-    flexDirection: 'column',
-    children: [
-      T(`${m.isReview ? 'Request changes' : PHASES[phase]}: ${c.name}`, { bold: true }),
-      ...(notice ? [T(notice, { color: 'yellow' })] : []),
-      ...(m.isReview
-        ? [Input({ key: 'feedback', label: 'Feedback', placeholder: 'What should change?', value: m.feedback, onInput: (v: string) => { m.feedback = v }, onSubmit: (v: string) => { m.feedback = v } })]
-        : []),
-      Select({
-        key: 'executor',
-        label: 'Executor',
-        value: m.executor,
-        options: [{ value: 'main', label: 'Main agent' }, { value: 'subagent', label: 'Subagent' }],
-        onSelect: (v: string) => { m.executor = v as Executor; redraw($) },
-      }),
-      Box({
-        flexDirection: 'row',
-        columnGap: 2,
-        children: [
-          Button({ key: 'confirm', label: 'Confirm', onPress: () => confirmDispatch($) }),
-          Button({ key: 'cancel', label: 'Cancel', onPress: set(() => { mode = null; notice = '' }) }),
-        ],
-      }),
-    ],
-  })
-}
-
-async function startInit($: any) {
-  initError = ''
-  initCwd = await $.session.cwd()
-  redraw($)
-}
-
-async function confirmInit($: any) {
-  initCwd = null
-  try {
-    await runInit($)
-    initError = ''
-  } catch (err: any) {
-    initError = String(err?.message ?? err)
-  }
-  await refresh($)
-  redraw($)
-}
-
-function request($: any, card: Card, kind: 'dispatch' | 'approve') {
-  notice = ''
-  if (kind === 'dispatch' && markers[card.name]?.status === 'running') {
-    notice = `Work is already running on ${card.name}.`
-  } else {
-    mode = { kind, card, executor: 'main', feedback: '', isReview: kind === 'dispatch' && card.column === 'Review' }
-  }
-  redraw($)
-}
-
-// The one approval write: used by the board's Confirm and by the board_approve tool (after Claude Code's permission prompt).
+// The one approval write: used only by the board_approve tool, after Claude Code's permission prompt.
 async function recordApproval($: any, c: Card) {
   const approvals = ((await $.store.get('approvals')) ?? {}) as Record<string, any>
   approvals[c.name] = { change: c.name, completedTasks: c.completedTasks, totalTasks: c.totalTasks, approvedAt: new Date().toISOString() }
@@ -293,56 +228,22 @@ async function recordApproval($: any, c: Card) {
   redraw($)
 }
 
-async function approve($: any) {
-  const c = mode!.card
-  mode = null
-  await recordApproval($, c)
-}
-
-function confirmDispatch($: any) {
-  const m = mode!
-  const c = m.card
-  const phase = phaseFor(c.column)!
-  if (m.isReview && !m.feedback.trim()) {
-    notice = 'Feedback is required to request changes.'
-    return redraw($)
-  }
-  if (markers[c.name]?.status === 'running') {
-    mode = null
-    notice = `Work is already running on ${c.name}.`
-    return redraw($)
-  }
-  const marker: Marker = { change: c.name, phase, executor: m.executor, startedAt: Date.now(), stateBefore: sigOf(c), status: 'running', begun: false }
-  markers[c.name] = marker
-  mode = null
-  notice = ''
-  void saveMarkers($)
-  redraw($)
-  const text = dispatchText({ change: c.name, phase, executor: m.executor, feedback: m.feedback })
-  const refuse = (reason: string) => {
-    if (markers[c.name] !== marker) return
-    marker.status = 'refused'
-    marker.reason = reason
-    void saveMarkers($)
-    redraw($)
-  }
-  // Not awaited: it resolves when the turn starts, which can be a long time away.
-  $.prompt.submit({ text }).then(
-    (r: any) => {
-      if (r?.drop) return refuse(String(r.drop))
-      marker.begun = true
-    },
-    (err: any) => refuse(String(err?.message ?? err)),
-  )
-}
-
-// An apply started by conversation: mark the named change like a board dispatch (never touches an existing marker).
-function markExternal($: any, change: string | null, executor: Executor, phase: Marker['phase'] = 'Apply') {
+// Work seen in conversation: mark the named change (keeps a running marker, replaces a noprogress one).
+function markExternal($: any, change: string | null, executor: Executor, phase: Marker['phase']) {
   const card = cards?.find((c) => c.name === change)
-  if (!card || markers[card.name]) return
-  markers[card.name] = { change: card.name, phase, executor, startedAt: Date.now(), stateBefore: sigOf(card), status: 'running', begun: true }
+  if (!card || markers[card.name]?.status === 'running') return
+  markers[card.name] = { change: card.name, phase, executor, startedAt: Date.now(), stateBefore: sigOf(card), status: 'running' }
   void saveMarkers($)
   redraw($)
+}
+
+// Fire and forget: the hook has already passed the event on. Names are loaded on demand, even with the pane closed.
+async function detectAndMark($: any, find: (names: string[]) => string | null, reload: (names: string[]) => boolean, executor: Executor, phase: Marker['phase']) {
+  try {
+    const names = () => (cards ?? []).map((c) => c.name)
+    if (cards === null || reload(names())) await refresh($)
+    markExternal($, find(names()), executor, phase)
+  } catch {}
 }
 
 function startTimer($: any) {
@@ -373,9 +274,6 @@ export function register(on: any, options?: any) {
 
   on('command.run', { command: 'board' }, async ($: any) => {
     isOpen = true
-    mode = null
-    initCwd = null
-    notice = ''
     await $.ui.open({ id: PANE, title: 'OpenSpec board', focus: true, closeOnEscape: true })
     await refresh($)
     return {}
@@ -391,18 +289,10 @@ export function register(on: any, options?: any) {
     return ui($, e)
   })
 
-  on('skill.prompt', { skill: 'openspec-apply-change' }, async ($: any, e: any, next: any) => {
-    try {
-      markExternal($, changeFromSkillText(e.text, (cards ?? []).map((c) => c.name)), 'main')
-    } catch {}
-    return next(e)
-  })
-
   for (const [skill, label] of Object.entries(SKILL_LABEL)) {
     on('skill.prompt', { skill }, async ($: any, e: any, next: any) => {
-      try {
-        markExternal($, changeFromSkillText(e.text, (cards ?? []).map((c) => c.name)), 'main', label)
-      } catch {}
+      const arg = /^ARGUMENTS:(.*)$/.exec((String(e.text).trimEnd().split('\n').pop() ?? '').trim())?.[1].trim()
+      void detectAndMark($, (n) => changeFromSkillText(e.text, n), (n) => !!arg && !n.includes(arg), 'main', label)
       return next(e)
     })
   }
@@ -426,9 +316,7 @@ export function register(on: any, options?: any) {
   })
 
   on('agent.spawn', async ($: any, e: any, next: any) => {
-    try {
-      markExternal($, changeFromSpawnPrompt(e.prompt, (cards ?? []).map((c) => c.name)), 'subagent')
-    } catch {}
+    void detectAndMark($, (n) => changeFromSpawnPrompt(e.prompt, n), () => String(e.prompt).includes('openspec-apply-change'), 'subagent', 'Apply')
     return next(e)
   })
 

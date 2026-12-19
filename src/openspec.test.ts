@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { INIT_ARGV, loadCards, runInit } from './openspec.ts'
+import { loadCards } from './openspec.ts'
 
 const ok = (o: unknown) => ({ exitCode: 0, stdout: JSON.stringify(o), stderr: '' })
 const status = (schemaName: string) => ({ schemaName, artifacts: [{ id: 'proposal', status: 'done', requires: [] }] })
@@ -63,18 +63,4 @@ test('unparseable output is a clear error', async () => {
 test('other CLI errors are not no-root', async () => {
   const { $ } = fake(() => ({ exitCode: 1, stdout: '', stderr: 'boom' }))
   expect((await loadCards($, false)).noRoot).toBe(false)
-})
-
-test('runInit runs the fixed argv and resolves on success', async () => {
-  const { $, calls } = fake(() => ({ exitCode: 0, stdout: 'done', stderr: '' }))
-  await runInit($)
-  expect(calls).toEqual([INIT_ARGV])
-  expect(INIT_ARGV.join(' ')).toBe('openspec init --tools claude --scope project --no-animation')
-})
-
-test('runInit throws the command output on failure', async () => {
-  const { $ } = fake(() => ({ exitCode: 2, stdout: ' out ', stderr: 'bad flag\n' }))
-  let msg = ''
-  try { await runInit($) } catch (e: any) { msg = e.message }
-  expect(msg).toBe('out\nbad flag')
 })

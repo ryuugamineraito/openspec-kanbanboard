@@ -33,13 +33,13 @@ test('Archived and unsupported schema', () => {
   expect(columnFor({ ...base, archived: true })).toBe('Archived')
   expect(columnFor({ ...base, schemaName: 'other', totalTasks: 2 })).toBe('unsupported')
 })
-test('applyRunning moves only Ready to apply and Review to Apply', () => {
+test('applyRunning moves only Ready to apply to Apply', () => {
   expect(columnFor({ ...base, totalTasks: 5, applyRunning: true })).toBe('Apply')
   expect(columnFor({ ...base, totalTasks: 5, applyRunning: false })).toBe('Ready to apply')
   const artifacts = ids.map((id, i) => ({ id, status: i === 3 ? 'ready' : 'done' }))
   expect(columnFor({ ...base, artifacts, totalTasks: 3, applyRunning: true })).toBe('Propose')
   expect(columnFor({ ...base, completedTasks: 2, totalTasks: 5, applyRunning: true })).toBe('Apply')
-  expect(columnFor({ ...base, completedTasks: 5, totalTasks: 5, applyRunning: true })).toBe('Apply')
+  expect(columnFor({ ...base, completedTasks: 5, totalTasks: 5, applyRunning: true })).toBe('Review')
   const approval = { completedTasks: 5, totalTasks: 5 }
   expect(columnFor({ ...base, completedTasks: 5, totalTasks: 5, approval, applyRunning: true })).toBe('Done')
   expect(columnFor({ ...base, archived: true, applyRunning: true })).toBe('Archived')

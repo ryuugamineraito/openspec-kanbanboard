@@ -2,36 +2,35 @@
 
 ## Why
 
-OpenSpec work (explore, propose, apply, archive) is spread across change folders and CLI output, and handing a phase to another agent is done by typing instructions to the main agent each time. There is no at-a-glance view of every change, its phase and progress, or who is working on it. A Claude Code mod can draw a native board in the session and act inside it, which removes the need for a separate store or service.
+OpenSpec work (explore, propose, apply, archive) is spread across change folders and CLI output, and there is no at-a-glance view of every change, which step it is in, and whether an agent is working on it right now. A Claude Code mod can draw a native board in the session, which removes the need for a separate store or service. The user already asks the main agent in conversation to move work forward, so the board only has to show where each change is; it does not need controls of its own.
 
 ## What Changes
 
-- Add a Claude Code plugin implemented as a mod: a pane inside Claude Code that shows OpenSpec changes as a kanban board.
+- Add a Claude Code plugin implemented as a mod: a `/board` pane that shows OpenSpec changes as a kanban board. The board is read-only: it has no button that starts a phase, approves a change or initializes OpenSpec. The user asks the agent, and the card follows.
 - Derive cards and columns from OpenSpec state read through `openspec ... --json` (one card per change; column from artifact completion and task progress). No `board.json` and no separate database.
-- Let the user request the next phase for a card (a move button or hotkey) and pick the executor: the main agent or a Claude Code subagent. The mod turns the choice into a dispatch (prompt to the main session, or a subagent spawn).
-- Add a Review column between Apply and Done. A change whose tasks are all complete lands in Review, and the user either approves it (stored locally, going stale if tasks change) or requests changes with feedback, which is dispatched so the agent adds tasks and the card returns to Apply.
-- Show a transient "dispatched/running" state on a card with its executor, based on subagent and turn events, without changing the card's column until the files change.
-- Out of scope for v1: web UI, pi coding agent support, free-form idea cards for explore, drag-and-drop (unless pointer events prove workable), multiple boards, launching independent `claude -p` sessions.
+- Columns are Propose, Ready to apply, Apply, Review, Done and a hidden Archived (shown with a display-only toggle). A change whose tasks are all complete lands in Review until it is approved.
+- Show a running indication on a card from what the agent does in the session: the apply skill or a subagent applying a named change, and the propose, update-change, sync-specs and archive-change skills. The column still follows the files; only a running apply on a Ready to apply card is drawn in Apply. After a main-session turn with no state change the card says "no progress yet".
+- Give the agent a `board_approve` tool for approving a change in Review. Claude Code asks the user for permission on every call, and the approval is recorded only if the user allows it. This is the only way to approve.
+- Clicking a card opens a read-only document view in the same pane: tabs for Tasks, Proposal, Design and each spec file, rendered as markdown, with a Back button. It reads only the files the CLI reports for that change and only inside the change's folder; archived and unsupported cards show a not-shown message.
+- With no OpenSpec root, show the CLI's message and a hint to ask the agent to run `openspec init`.
+- Out of scope: any control that changes a change's state (phase buttons, executor choice, request-changes form, approve button, initialize button), prompts or subagents started by the board, web UI, pi coding agent support, free-form idea cards, drag-and-drop, multiple boards, launching independent `claude -p` sessions.
 
 ## Capabilities
 
 ### New Capabilities
-- `openspec-board`: derive and display the board (cards = changes, columns = phase, task progress) from OpenSpec CLI state inside Claude Code.
-- `phase-dispatch`: request a phase for a change, choose the executor (main agent or subagent), and track the dispatched work on the card.
+- `openspec-board`: derive and display the read-only board (cards = changes, columns = phase, task progress, styling) from OpenSpec CLI state inside Claude Code.
+- `activity-tracking`: show running indications on cards from what the agent does in the session, and record approvals through the agent's approval tool after the user's permission.
 
 ### Modified Capabilities
 
 ## Impact
 
-- New plugin code: `.claude-plugin/plugin.json`, `hooks/hooks.json` with a `modules` entry, and the mod's JavaScript or TypeScript. No existing code is affected.
+- New plugin code: `.claude-plugin/plugin.json`, `hooks/hooks.json` with a `modules` entry, and the mod's TypeScript. No existing code is affected.
 - Depends on the `openspec` CLI being on PATH and on the Claude Code mods API (terminal v2.1.287+, desktop Code tab local sessions from v2.1.286; later features need newer versions).
-- Mods are not sandboxed and run with the user's permissions, so the mod's reach (process, fs, prompt submission) must stay narrow and be documented.
+- Mods are not sandboxed and run with the user's permissions. This one runs `openspec` to read state, reads only the open change's own documents with `$.fs.read`, and writes only to its own store (approvals and transient markers); it submits no prompts.
 
 ## Open Questions
 
-Resolved from the mods docs and the OpenSpec CLI (see design.md): drag is not available, so buttons are the interaction; dispatch goes through `$.prompt.submit` without `asUser`; columns are Propose, Ready to apply, Apply, Review, Done and a hidden Archived (Review is the verify step, with a locally stored approval) and only the `spec-driven` schema; a dispatch that makes no progress leaves the card in place with a "no progress yet" note.
-
-Still open:
-- Whether `turn.complete` fires when a subagent stops, and what `$.prompt.submit` returns on success.
-- Whether `$.clock.every` runs while the pane is closed.
-- The `claude-code.d.ts` type declarations were not readable and should be checked during implementation.
+- Whether `turn.complete` fires when a subagent stops; it affects only how soon "no progress yet" appears.
+- Whether `$.clock.every` runs while the pane is closed; the mod guards for it either way.
+- Whether the `ask` from `tool.check` is honored under a permissive permission mode or an "always allow" rule (unverified, see design decision 12).

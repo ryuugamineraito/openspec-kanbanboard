@@ -2,11 +2,10 @@ import type { ColumnInput } from './columns.ts'
 
 export type RawCard = Omit<ColumnInput, 'approval'> & { name: string }
 export type Loaded = { error: string | null; noRoot?: boolean; cards: RawCard[] }
-export const INIT_ARGV = ['openspec', 'init', '--tools', 'claude', '--scope', 'project', '--no-animation']
 class NoRootError extends Error {}
 
 // Only `openspec` is ever run, with the change name as a single argv element (no shell).
-async function openspec($: any, args: string[]): Promise<any> {
+export async function openspec($: any, args: string[]): Promise<any> {
   const argv = ['openspec', ...args]
   let r
   try {
@@ -57,14 +56,5 @@ export async function loadCards($: any, includeArchived: boolean): Promise<Loade
     return { error: null, cards }
   } catch (err: any) {
     return { error: String(err?.message ?? err), noRoot: err instanceof NoRootError, cards: [] }
-  }
-}
-
-// Runs only after the user confirms in the pane. Throws the command's output on failure.
-export async function runInit($: any): Promise<void> {
-  const r = await $.process.run(INIT_ARGV)
-  if (r.exitCode !== 0) {
-    const out = [r.stdout, r.stderr].map((x) => String(x ?? '').trim()).filter(Boolean).join('\n')
-    throw new Error(out.slice(0, 1000) || `openspec init failed (exit ${r.exitCode})`)
   }
 }

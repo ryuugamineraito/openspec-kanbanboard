@@ -22,19 +22,18 @@ test('two changes show two cards in the right columns', async ($, on) => {
   await $.command.run({ command: 'board', args: '' })
   const ui = await $.ui.mount(PANE)
   const tree = await ui.drawn()
-  expect(columnTexts(tree, 'Propose')).toEqual(['Propose (1)', 'alpha', 'artifacts 2/4', 'Complete proposal'])
-  expect(columnTexts(tree, 'Apply')).toEqual(['Apply (1)', 'beta', 'tasks 2/5', 'Continue apply'])
+  expect(columnTexts(tree, 'Propose')).toEqual(['Propose (1)', 'alpha', 'artifacts 2/4'])
+  expect(columnTexts(tree, 'Apply')).toEqual(['Apply (1)', 'beta', '####...... 2/5'])
   expect(columnTexts(tree, 'Review')).toEqual(['Review (0)'])
   expect(await ui.find({ type: 'Text', text: 'No changes.' })).toBeUndefined()
 })
 
-test('unsupported schema is marked with its name and has no action', async ($, on) => {
+test('unsupported schema is marked with its name', async ($, on) => {
   const t = setup(on)
   t.projects.odd = { schemaName: 'other', completed: 0, total: 0 }
   await $.command.run({ command: 'board', args: '' })
   const ui = await $.ui.mount(PANE)
   expect(await ui.find({ type: 'Text', text: 'odd (unsupported schema: other)' })).toBeDefined()
-  expect(await ui.find({ key: 'act-odd' })).toBeUndefined()
 })
 
 test('missing openspec shows an error instead of an empty board', async ($, on) => {
@@ -60,45 +59,33 @@ test('archived column appears only after the toggle', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: 'old-one' })).toBeUndefined()
 })
 
-const INIT = ['openspec', 'init', '--tools', 'claude', '--scope', 'project', '--no-animation']
-const inits = (t: any) => t.calls.filter((c: string[]) => c[1] === 'init')
-
-test('no root offers init; cancel runs nothing; confirm runs the exact argv once and shows the empty board', async ($, on) => {
+test('no root shows the CLI message and a hint to ask the agent, with no init action', async ($, on) => {
   const t = setup(on)
   t.setNoRoot(true)
   await $.command.run({ command: 'board', args: '' })
   const ui = await $.ui.mount(PANE)
   expect(await ui.find({ type: 'Text', text: /No OpenSpec root found/ })).toBeDefined()
-  await ui.press({ key: 'init' })
-  expect(await ui.find({ type: 'Text', text: 'Folder: /work' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: 'Command: ' + INIT.join(' ') })).toBeDefined()
-  expect(inits(t).length).toBe(0)
-  await ui.press({ key: 'init-cancel' })
-  expect(inits(t).length).toBe(0)
-  expect(await ui.find({ key: 'init' })).toBeDefined()
-  await ui.press({ key: 'init' })
-  await ui.press({ key: 'init-confirm' })
-  expect(inits(t)).toEqual([INIT])
-  expect(await ui.find({ type: 'Text', text: 'No changes.' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Ask the agent to run `openspec init`.' })).toBeDefined()
   expect(await ui.find({ key: 'init' })).toBeUndefined()
+  expect(t.calls.some((c: string[]) => c[1] === 'init')).toBe(false)
 })
 
-test('init failure shows the output and keeps the button', async ($, on) => {
-  const t = setup(on)
-  t.setNoRoot(true)
-  t.setInit({ exitCode: 1, stdout: '', stderr: 'permission denied' })
-  await $.command.run({ command: 'board', args: '' })
-  const ui = await $.ui.mount(PANE)
-  await ui.press({ key: 'init' })
-  await ui.press({ key: 'init-confirm' })
-  expect(await ui.find({ type: 'Text', text: /permission denied/ })).toBeDefined()
-  expect(await ui.find({ key: 'init' })).toBeDefined()
-})
-
-test('no init button when the binary is missing', async ($, on) => {
+test('no hint when the binary is missing', async ($, on) => {
   const t = setup(on)
   t.setMissing(true)
   await $.command.run({ command: 'board', args: '' })
   const ui = await $.ui.mount(PANE)
-  expect(await ui.find({ key: 'init' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /openspec init/ })).toBeUndefined()
+})
+
+test('cards show a progress bar with x/y, Review says needs review, headers name phases', async ($, on) => {
+  const t = setup(on)
+  t.projects.beta = { completed: 3, total: 8 }
+  t.projects.gamma = { completed: 2, total: 2 }
+  await $.command.run({ command: 'board', args: '' })
+  const ui = await $.ui.mount(PANE)
+  const tree = await ui.drawn()
+  expect(columnTexts(tree, 'Apply')).toContain('####...... 3/8')
+  expect(columnTexts(tree, 'Review')).toEqual(['Review (1)', 'gamma', '########## 2/2', 'needs review'])
+  for (const n of ['Propose', 'Ready to apply', 'Apply', 'Review', 'Done']) expect(columnTexts(tree, n)[0]).toMatch(new RegExp(`^${n} \\(\\d+\\)$`))
 })
