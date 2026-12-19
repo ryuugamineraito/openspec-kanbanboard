@@ -58,31 +58,32 @@ export function cardLines(c: Card, m?: Marker): string[] {
   ]
 }
 
-// Cards in column order (what up/down walks), then unsupported ones.
-export function ordered(v: View): { col: Column; card: Card }[] {
-  const list = v.cards ?? []
-  return [...COLUMNS, 'unsupported' as Column].flatMap((col) => list.filter((c) => shown(c, v.markers[c.name]) === col).map((card) => ({ col, card })))
-}
+// pi cuts a string[] widget at 10 lines (MAX_WIDGET_LINES, checked in 1.10.0); a component widget has no such cut.
+export const PANEL_MAX = 10
+export const PANEL_MAX_TUI = 16
 
-export function boardLines(v: View, sel: number, showAll: boolean, width: number): { lines: string[]; selLine: number } {
+// The live panel: a header with the count per non-empty column, one line per card. Over the cap the last cards
+// (archived first, since columns run in board order) are dropped, never the headers.
+export function panelLines(v: View, width: number, cap = PANEL_MAX): string[] {
   const lines: string[] = []
-  let selLine = 0
   if (v.error) lines.push(v.error)
   if (v.noRoot) lines.push('Ask the agent to run `openspec init`.')
-  if (v.cards && !v.error && !v.cards.length) lines.push('No changes.')
-  const items = ordered(v)
-  let i = 0
-  for (const col of [...COLUMNS, 'unsupported' as Column]) {
-    const here = items.filter((x) => x.col === col)
-    if (!here.length && col === 'unsupported') continue
-    lines.push(col === 'unsupported' ? 'Unsupported' : `${col} (${here.length})`)
-    for (const { card } of here) {
-      if (i === sel) selLine = lines.length
-      lines.push(`${i === sel ? '>' : ' '} ${card.name}${col === 'unsupported' ? ` (unsupported schema: ${card.schemaName})` : ''}`)
-      for (const l of cardLines(card, v.markers[card.name])) lines.push('    ' + l)
-      i++
+  if (!v.cards) lines.push('Loading...')
+  else if (!v.error && !v.cards.length) lines.push('No changes.')
+  const groups = [...COLUMNS, 'unsupported' as Column]
+    .map((col) => ({ col, items: (v.cards ?? []).filter((c) => shown(c, v.markers[c.name]) === col) }))
+    .filter((g) => g.items.length)
+  const total = groups.reduce((t, g) => t + g.items.length, 0)
+  let fit = total // cards that fit, found by dropping from the end
+  while (fit > 0 && lines.length + groups.length + fit + (fit < total ? 1 : 0) > cap) fit--
+  let room = fit
+  for (const g of groups) {
+    lines.push(g.col === 'unsupported' ? 'Unsupported' : `${g.col} (${g.items.length})`)
+    for (const c of g.items) {
+      if (room-- <= 0) break
+      lines.push(['  ' + c.name + (g.col === 'unsupported' ? ` (unsupported schema: ${c.schemaName})` : ''), ...cardLines(c, v.markers[c.name])].join('  '))
     }
   }
-  lines.push('', `up/down move · enter open · a ${showAll ? 'recent archived' : 'all archived'} · esc close`)
-  return { lines: lines.map((l) => cut(l, width)), selLine }
+  if (fit < total) lines.push(`... ${total - fit} more (use /board <change> to read one)`)
+  return lines.map((l) => cut(l, width))
 }

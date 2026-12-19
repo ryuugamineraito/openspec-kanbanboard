@@ -1,13 +1,14 @@
-// pi entry point: a read-only OpenSpec board. A widget under the editor, a /board overlay and activity
-// hints. Registers no tool, writes nothing, runs only `openspec list|status ... --json` through argv.
+// pi entry point: a read-only OpenSpec board. A summary widget under the editor, a /board panel above it, a
+// document overlay (/board <change>) and activity hints. Registers no tool, writes nothing, runs only `openspec list|status ... --json` through argv.
 import { artifactsDone, columnFor } from '../src/columns.ts'
 import { changeFromInput, changeFromSpawnPrompt } from '../src/detect.ts'
 import { loadTabs, readDoc } from '../src/docs.ts'
-import { loadCards, type ReadFile, type Run } from '../src/openspec.ts'
-import { shown, sigOf, widgetLine, type Card, type Marker, type View } from './format.ts'
+import { loadCards, openspec, type ReadFile, type Run } from '../src/openspec.ts'
+import { PANEL_MAX, PANEL_MAX_TUI, panelLines, sigOf, widgetLine, type Card, type Marker, type View } from './format.ts'
 import { BoardView, wrap, type Ctrl, type Detail, type Key } from './overlay.ts'
 
 const WIDGET = 'openspec-board'
+const PANEL = 'openspec-board-panel'
 const WIDGET_MS = 30_000
 const POLL_MS = 3_000
 const PHASE: Record<string, Marker['phase']> = {
@@ -21,7 +22,7 @@ const PHASE: Record<string, Marker['phase']> = {
 const RAW: Record<string, string> = { left: '\x1b[D', right: '\x1b[C', tab: '\t' }
 
 type Timer = ReturnType<typeof setInterval>
-export type Deps = { setInterval?: (f: () => void, ms: number) => Timer; clearInterval?: (t: Timer) => void; readFile?: ReadFile; tui?: { Markdown: any; matchesKey: (d: string, k: string) => boolean; getMarkdownTheme: () => unknown } }
+export type Deps = { setInterval?: (f: () => void, ms: number) => Timer; clearInterval?: (t: Timer) => void; readFile?: ReadFile; columns?: () => number; tui?: { Markdown: any; matchesKey: (d: string, k: string) => boolean; getMarkdownTheme: () => unknown } }
 
 export function createExtension(deps: Deps = {}) {
   const every = deps.setInterval ?? setInterval
@@ -44,7 +45,9 @@ export function createExtension(deps: Deps = {}) {
     let inflight: Promise<void> | null = null
     let widgetTimer: Timer | null = null
     let unsubs: (() => void)[] = []
-    let overlay: { render(): void; refreshDetail(): Promise<void>; stop(): void } | null = null
+    let panel = false
+    let panelTimer: Timer | null = null
+    let overlay: { stop(): void } | null = null
 
     const view = (): View => ({ cards, markers, error, noRoot })
     // pi.exec reports `code`; a missing binary may reject or give a non-zero code, both are handled by openspec().
@@ -55,14 +58,44 @@ export function createExtension(deps: Deps = {}) {
       return { exitCode: r.code, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }
     }
 
+    const toCard = (c: Awaited<ReturnType<typeof loadCards>>['cards'][number]): Card => ({
+      input: c,
+      name: c.name,
+      schemaName: c.schemaName,
+      completedTasks: c.completedTasks,
+      totalTasks: c.totalTasks,
+      artifactsDone: artifactsDone(c.artifacts),
+      column: columnFor(c),
+    })
+
+    // Either the panel (above the editor) or the one-line summary (below it), never both.
     function drawWidget() {
       if (!active || !ctx?.hasUI) return
-      const line = widgetLine(view())
-      if (line === lastWidget) return
-      lastWidget = line
+      const width = (deps.columns?.() ?? (globalThis as any).process?.stdout?.columns ?? 100) - 2
+      const tui = ctx.mode === 'tui'
+      const lines = panel ? panelLines(view(), width, tui ? PANEL_MAX_TUI : PANEL_MAX) : [widgetLine(view())]
+      const sig = (panel ? 'p' : 's') + lines.join('\n')
+      if (sig === lastWidget) return
+      lastWidget = sig
       try {
-        ctx.ui.setWidget(WIDGET, [line], { placement: 'belowEditor' })
+        // string[] only in rpc (components are not shown there); in the TUI a component, which pi does not cut at 10 lines
+        if (panel) ctx.ui.setWidget(PANEL, tui ? () => ({ render: () => lines, invalidate() {} }) : lines, { placement: 'aboveEditor' })
+        else ctx.ui.setWidget(WIDGET, lines, { placement: 'belowEditor' })
       } catch {}
+    }
+
+    function setPanel(open: boolean) {
+      if (open === panel) return
+      panel = open
+      lastWidget = ''
+      if (panelTimer) stop(panelTimer)
+      panelTimer = null
+      try { ctx.ui.setWidget(open ? WIDGET : PANEL, undefined) } catch {}
+      if (open) {
+        panelTimer = every(() => void refresh(), POLL_MS) // polls only while open
+        panelTimer?.unref?.()
+      } else showAll = false
+      drawWidget()
     }
 
     function refresh(): Promise<void> {
@@ -87,15 +120,7 @@ export function createExtension(deps: Deps = {}) {
     async function refreshOnce() {
       const loaded = await loadCards(run, showAll)
       if (!active) return
-      const next: Card[] = loaded.cards.map((c) => ({
-        input: c,
-        name: c.name,
-        schemaName: c.schemaName,
-        completedTasks: c.completedTasks,
-        totalTasks: c.totalTasks,
-        artifactsDone: artifactsDone(c.artifacts),
-        column: columnFor(c),
-      }))
+      const next: Card[] = loaded.cards.map(toCard)
       if (!loaded.error) {
         for (const m of Object.values(markers)) {
           const card = next.find((c) => c.name === m.change)
@@ -111,7 +136,6 @@ export function createExtension(deps: Deps = {}) {
       if (sig !== signature) {
         signature = sig
         drawWidget()
-        overlay?.render()
       }
     }
 
@@ -125,7 +149,6 @@ export function createExtension(deps: Deps = {}) {
         markers[card.name] = { change: card.name, stateBefore: sigOf(card), status: 'running', ...m }
         signature = ''
         drawWidget()
-        overlay?.render()
       } catch {}
     }
 
@@ -144,12 +167,21 @@ export function createExtension(deps: Deps = {}) {
       active = false
       if (widgetTimer) stop(widgetTimer)
       widgetTimer = null
+      if (panelTimer) stop(panelTimer)
+      panelTimer = null
+      panel = false
+      showAll = false
       overlay?.stop()
       overlay = null
       for (const u of unsubs.splice(0)) {
         try { u() } catch {}
       }
-      try { ctx?.hasUI && ctx.ui.setWidget(WIDGET, undefined) } catch {}
+      try {
+        if (ctx?.hasUI) {
+          ctx.ui.setWidget(WIDGET, undefined)
+          ctx.ui.setWidget(PANEL, undefined)
+        }
+      } catch {}
     }
 
     pi.on('session_start', async (_e: any, c: any) => {
@@ -192,78 +224,100 @@ export function createExtension(deps: Deps = {}) {
       void detect((n) => changeFromSpawnPrompt(prompt, n), () => true, { executor: 'subagent', phase: 'Apply', description })
     })
 
+    // Document tabs of one change; archived and unsupported ones only get a message.
+    async function load(card: Pick<Card, 'name'> & Partial<Card>, keepLabel?: string): Promise<Detail> {
+      if (card.column === 'Archived' || card.column === 'unsupported') {
+        const what = card.column === 'Archived' ? 'archived changes' : 'changes with an unsupported schema'
+        return { name: card.name, tabs: [], sel: 0, fixed: true, body: { text: `Documents are not shown for ${what}.`, error: false } }
+      }
+      try {
+        const tabs = await loadTabs(run, card.name)
+        const sel = Math.max(0, tabs.findIndex((t) => t.label === keepLabel))
+        return { name: card.name, tabs, sel, body: tabs.length ? await readDoc(readFile, tabs[sel].path) : { text: 'No documents yet.', error: false } }
+      } catch (err: any) {
+        return { name: card.name, tabs: [], sel: 0, body: { text: String(err?.message ?? err), error: true } }
+      }
+    }
+
+    async function archivedNames(): Promise<string[]> {
+      try {
+        return ((await openspec(run, ['list', '--archived', '--json'])).changes as any[]).map((c) => (typeof c === 'string' ? c : c.name) as string)
+      } catch {
+        return []
+      }
+    }
+
+    async function openDocs(name: string, c: any) {
+      if (c.mode !== 'tui') return void c.ui.notify('Documents open only in the terminal UI', 'info')
+      await refresh()
+      const card = cards?.find((x) => x.name === name) ?? ((await archivedNames()).includes(name) ? { name, column: 'Archived' as const } : null)
+      if (!card) return void c.ui.notify(`Unknown change: ${name}`, 'warning')
+      const detail = await load(card)
+      await c.ui.custom(
+        (tui: any, _theme: any, kb: any, done: (r: unknown) => void) => {
+          const matchKey = (d: string, k: string) => (deps.tui ? deps.tui.matchesKey(d, k) : d === RAW[k])
+          let timer: Timer | null = null
+          const stopTimer = () => {
+            if (timer) stop(timer)
+            timer = null
+            overlay = null
+          }
+          const ctrl: Ctrl = {
+            load,
+            read: (path) => readDoc(readFile, path),
+            md(text, width) {
+              try {
+                return new deps.tui!.Markdown(text, 1, 0, deps.tui!.getMarkdownTheme()).render(width) as string[]
+              } catch {
+                return wrap(text, width) // shortcut: plain wrapped text when Markdown is unavailable
+              }
+            },
+            key(d): Key | null {
+              if (kb.matches(d, 'tui.select.cancel')) return 'esc'
+              if (kb.matches(d, 'tui.select.up')) return 'up'
+              if (kb.matches(d, 'tui.select.down')) return 'down'
+              if (kb.matches(d, 'tui.select.pageUp')) return 'pageUp'
+              if (kb.matches(d, 'tui.select.pageDown')) return 'pageDown'
+              if (matchKey(d, 'left')) return 'left'
+              if (matchKey(d, 'right') || matchKey(d, 'tab')) return 'right'
+              return null
+            },
+            rows: () => (tui.terminal?.rows ?? 30) - 6,
+            render: () => tui.requestRender(),
+            close: () => {
+              stopTimer()
+              done(undefined)
+            },
+          }
+          const comp = new BoardView(ctrl, detail) as BoardView & { dispose(): void }
+          comp.dispose = stopTimer
+          timer = every(() => void comp.refreshDetail().catch(() => {}), POLL_MS) // polls only while open
+          timer?.unref?.()
+          overlay = { stop: stopTimer }
+          return comp
+        },
+        // Sit just above the editor, widget and footer (about 6 rows); rows() above subtracts the same 6.
+        { overlay: true, overlayOptions: { width: '90%', maxHeight: '85%', anchor: 'bottom-center', margin: { bottom: 6 } } },
+      )
+    }
+
     pi.registerCommand('board', {
-      description: 'Show the OpenSpec board (read-only)',
-      handler: async (_args: string, c: any) => {
+      description: 'Toggle the OpenSpec board panel (read-only); /board all, /board <change>',
+      getArgumentCompletions: async (prefix: string) => {
+        const names = [...new Set([...(cards ?? []).map((x) => x.name), ...(active ? await archivedNames() : [])])]
+        return ['all', ...names].filter((n) => n.startsWith(prefix)).map((n) => ({ value: n, label: n }))
+      },
+      handler: async (args: string, c: any) => {
         if (!c.hasUI) return
         ctx = c
         if (!active) return
+        const arg = (args ?? '').trim()
+        if (arg && arg !== 'all') return void (await openDocs(arg, c))
+        if (arg === 'all') {
+          setPanel(true)
+          showAll = !showAll
+        } else setPanel(!panel)
         await refresh()
-        if (c.mode !== 'tui') return void c.ui.notify(widgetLine(view()), 'info') // rpc: custom components are not shown
-        await c.ui.custom(
-          (tui: any, _theme: any, kb: any, done: (r: unknown) => void) => {
-            const matchKey = (d: string, k: string) => (deps.tui ? deps.tui.matchesKey(d, k) : d === RAW[k])
-            let timer: Timer | null = null
-            const ctrl: Ctrl = {
-              view,
-              showAll: () => showAll,
-              toggleArchived: () => {
-                showAll = !showAll
-                void refresh()
-              },
-              async load(card, keepLabel) {
-                if (card.column === 'Archived' || card.column === 'unsupported') {
-                  const what = card.column === 'Archived' ? 'archived changes' : 'changes with an unsupported schema'
-                  return { name: card.name, tabs: [], sel: 0, fixed: true, body: { text: `Documents are not shown for ${what}.`, error: false } } as Detail
-                }
-                try {
-                  const tabs = await loadTabs(run, card.name)
-                  const sel = Math.max(0, tabs.findIndex((t) => t.label === keepLabel))
-                  return { name: card.name, tabs, sel, body: tabs.length ? await readDoc(readFile, tabs[sel].path) : { text: 'No documents yet.', error: false } }
-                } catch (err: any) {
-                  return { name: card.name, tabs: [], sel: 0, body: { text: String(err?.message ?? err), error: true } }
-                }
-              },
-              read: (path) => readDoc(readFile, path),
-              md(text, width) {
-                try {
-                  return new deps.tui!.Markdown(text, 1, 0, deps.tui!.getMarkdownTheme()).render(width) as string[]
-                } catch {
-                  return wrap(text, width) // shortcut: plain wrapped text when Markdown is unavailable
-                }
-              },
-              key(d): Key | null {
-                if (kb.matches(d, 'tui.select.cancel')) return 'esc'
-                if (kb.matches(d, 'tui.select.confirm')) return 'enter'
-                if (kb.matches(d, 'tui.select.up')) return 'up'
-                if (kb.matches(d, 'tui.select.down')) return 'down'
-                if (kb.matches(d, 'tui.select.pageUp')) return 'pageUp'
-                if (kb.matches(d, 'tui.select.pageDown')) return 'pageDown'
-                if (matchKey(d, 'left')) return 'left'
-                if (matchKey(d, 'right') || matchKey(d, 'tab')) return 'right'
-                return d === 'a' ? 'a' : null
-              },
-              rows: () => tui.terminal?.rows ?? 30,
-              render: () => tui.requestRender(),
-              close: () => {
-                stopTimer()
-                done(undefined)
-              },
-            }
-            const stopTimer = () => {
-              if (timer) stop(timer)
-              timer = null
-              overlay = null
-            }
-            const comp = new BoardView(ctrl) as BoardView & { dispose(): void }
-            comp.dispose = stopTimer
-            timer = every(() => void refresh().then(() => comp.refreshDetail()).catch(() => {}), POLL_MS) // polls only while open
-            timer?.unref?.()
-            overlay = { render: ctrl.render, refreshDetail: () => comp.refreshDetail(), stop: stopTimer }
-            return comp
-          },
-          { overlay: true, overlayOptions: { width: '90%', maxHeight: '85%', anchor: 'center' } },
-        )
       },
     })
   }

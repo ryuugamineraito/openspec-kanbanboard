@@ -17,6 +17,7 @@ export function makeStub(o: { hasUI?: boolean; mode?: 'tui' | 'rpc' | 'json' | '
     execs: [] as { cmd: string; args: string[] }[],
     reads: [] as string[],
     widgets: [] as { key: string; lines: string[] | undefined; placement?: string }[],
+    live: {} as Record<string, string[]>, // what is on screen now, by widget key
     notifies: [] as string[],
     customs: [] as any[],
     unsubs: 0,
@@ -70,9 +71,14 @@ export function makeStub(o: { hasUI?: boolean; mode?: 'tui' | 'rpc' | 'json' | '
     mode: o.mode ?? 'tui',
     cwd: '/work',
     ui: {
-      setWidget: (key: string, lines: string[] | undefined, opts?: any) => s.widgets.push({ key, lines, placement: opts?.placement }),
+      setWidget: (key: string, content: string[] | (() => { render(w: number): string[] }) | undefined, opts?: any) => {
+        const lines = typeof content === 'function' ? content().render(80) : content // a component widget is drawn like pi does
+        s.widgets.push({ key, lines, placement: opts?.placement })
+        if (lines) s.live[key] = lines
+        else delete s.live[key]
+      },
       setStatus: () => {},
-      notify: (m: string) => s.notifies.push(m),
+      notify: (m: string, _type?: string) => s.notifies.push(m),
       // Runs the factory like pi does and keeps the component; resolves when done() is called.
       custom(factory: any, opts: any) {
         s.customs.push(opts)

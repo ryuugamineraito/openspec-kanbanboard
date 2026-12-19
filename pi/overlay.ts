@@ -1,13 +1,10 @@
 import type { Tab } from '../src/docs.ts'
-import { boardLines, cut, ordered, type Card, type View } from './format.ts'
+import { cut, type Card } from './format.ts'
 
-export type Key = 'up' | 'down' | 'left' | 'right' | 'pageUp' | 'pageDown' | 'enter' | 'esc' | 'a'
+export type Key = 'up' | 'down' | 'left' | 'right' | 'pageUp' | 'pageDown' | 'esc'
 type Body = { text: string; error: boolean }
 export type Detail = { name: string; tabs: Tab[]; sel: number; body: Body; fixed?: boolean }
 export type Ctrl = {
-  view(): View
-  showAll(): boolean
-  toggleArchived(): void
   load(card: Pick<Card, 'name'> & Partial<Card>, keepLabel?: string): Promise<Detail> // tabs + selected file (or a fixed message)
   read(path: string): Promise<Body>
   md(text: string, width: number): string[]
@@ -17,21 +14,19 @@ export type Ctrl = {
   close(): void
 }
 
-// Read-only board: no key here changes a change.
+// Read-only document view of one change (opened by `/board <change>`): no key here changes a change.
 export class BoardView {
-  sel = 0
-  detail: Detail | null = null
   scroll = 0
   private mdKey = ''
   private mdLines: string[] = []
-  constructor(private c: Ctrl) {}
+  constructor(private c: Ctrl, public detail: Detail) {}
 
   invalidate() {}
 
   // Poll tick: re-read the open document's tabs and file, keeping the tab.
   async refreshDetail() {
     const d = this.detail
-    if (!d || d.fixed) return
+    if (d.fixed) return
     const next = await this.c.load({ name: d.name }, d.tabs[d.sel]?.label)
     if (this.detail === d) this.detail = next
     this.c.render()
@@ -40,19 +35,9 @@ export class BoardView {
   handleInput(data: string) {
     const k = this.c.key(data)
     if (!k) return
-    const n = ordered(this.c.view()).length
     const page = Math.max(1, this.c.rows() - 8)
-    if (!this.detail) {
-      if (k === 'esc') this.c.close()
-      else if (k === 'up') this.sel = Math.max(0, this.sel - 1)
-      else if (k === 'down') this.sel = Math.min(Math.max(0, n - 1), this.sel + 1)
-      else if (k === 'a') this.c.toggleArchived()
-      else if (k === 'enter') {
-        const card = ordered(this.c.view())[this.sel]?.card
-        if (card) void this.open(card)
-      }
-    } else if (k === 'esc') this.detail = null
-    else if (k === 'up') this.scroll = Math.max(0, this.scroll - 1)
+    if (k === 'esc') return this.c.close()
+    if (k === 'up') this.scroll = Math.max(0, this.scroll - 1)
     else if (k === 'down') this.scroll++
     else if (k === 'pageUp') this.scroll = Math.max(0, this.scroll - page)
     else if (k === 'pageDown') this.scroll += page
@@ -60,19 +45,9 @@ export class BoardView {
     this.c.render()
   }
 
-  private async open(card: Card) {
-    this.scroll = 0
-    const d: Detail = { name: card.name, tabs: [], sel: 0, body: { text: 'Loading...', error: false } }
-    this.detail = d
-    this.c.render()
-    const loaded = await this.c.load(card)
-    if (this.detail === d) this.detail = loaded
-    this.c.render()
-  }
-
   private async tab(i: number) {
     const d = this.detail
-    if (!d?.tabs[i]) return
+    if (!d.tabs[i]) return
     d.sel = i
     this.scroll = 0
     const body = await this.c.read(d.tabs[i].path)
@@ -92,16 +67,9 @@ export class BoardView {
     const h = Math.max(5, this.c.rows() - 8)
     const w = Math.max(10, width)
     const d = this.detail
-    if (!d) {
-      const n = ordered(this.c.view()).length
-      this.sel = Math.min(this.sel, Math.max(0, n - 1))
-      const { lines, selLine } = boardLines(this.c.view(), this.sel, this.c.showAll(), w)
-      const top = Math.max(0, Math.min(selLine - Math.floor(h / 2), lines.length - h))
-      return ['OpenSpec board', ...lines.slice(top, top + h)].map((l) => cut(l, w))
-    }
     const tabs = d.tabs.map((t, i) => (i === d.sel ? `[${t.label}]` : t.label)).join('  ')
     const head = [cut(d.name, w), cut(tabs, w), '']
-    const foot = 'up/down scroll · left/right tab · esc back'
+    const foot = 'up/down scroll · left/right tab · esc close'
     const key = `${w}\0${d.body.text}`
     if (key !== this.mdKey) {
       this.mdKey = key

@@ -10,10 +10,13 @@ const load = (o?: Parameters<typeof makeStub>[0], setup?: (s: ReturnType<typeof 
 }
 const widget = (s: ReturnType<typeof makeStub>) => s.widgets.filter((w) => w.lines).at(-1)?.lines?.[0]
 const start = async (s: ReturnType<typeof makeStub>) => (await s.fire('session_start', { reason: 'startup' }), await s.flush())
-const board = async (s: ReturnType<typeof makeStub>) => {
-  void s.commands.board.handler('', s.ctx) // resolves only when the overlay closes
+const PANEL = 'openspec-board-panel'
+const panel = (s: ReturnType<typeof makeStub>) => s.live[PANEL]
+const board = async (s: ReturnType<typeof makeStub>, arg = '') => {
+  void s.commands.board.handler(arg, s.ctx)
   await s.flush()
 }
+const docs = board // /board <change> opens the documents overlay (resolves only when it closes)
 const keys = async (s: ReturnType<typeof makeStub>, ...ks: string[]) => {
   for (const k of ks) s.comp.handleInput(k)
   await s.flush()
@@ -89,85 +92,199 @@ test('no UI (print/json): nothing drawn, no timer, no exec, /board returns', asy
   }
 })
 
-test('rpc: widget is drawn, /board notifies and never opens a component', async () => {
+test('rpc: widget is drawn, /board toggles the panel widget and never opens a component', async () => {
   const s = load({ mode: 'rpc' }, five)
   await start(s)
   expect(widget(s)).toContain('Apply 2')
   await board(s)
   expect(s.customs).toEqual([])
-  expect(s.notifies).toEqual([widget(s)])
+  expect(panel(s)).toContain('Apply (2)')
+  await board(s, 'a')
+  expect(s.customs).toEqual([])
+  expect(s.notifies).toEqual(['Documents open only in the terminal UI'])
 })
 
-test('overlay: cards by column with bars, esc closes and stops polling', async () => {
+test('panel: toggles above the editor, hides the summary and restores it on close', async () => {
   const s = load(undefined, five)
   await start(s)
+  expect(s.live['openspec-board']).toEqual(['Ready to apply 1 · Apply 2 · Review 1'])
   await board(s)
-  const lines = screen(s)
-  expect(s.customs[0].overlay).toBe(true)
-  const text = lines.join('\n')
-  expect(text).toMatch(/Ready to apply \(1\)\n[> ] d/)
-  expect(text).toMatch(/Apply \(2\)\n[> ] a\n {4}###.* 1\/3\n[> ] b/)
-  expect(text).toMatch(/Review \(1\)\n[> ] c\n {4}#+ 3\/3\n {4}needs review: ask the agent for changes or to archive/)
-  expect(s.timers.filter((t) => t.ms === 3000 && !t.cleared).length).toBe(1)
-  await keys(s, K.esc)
-  expect(s.done).toEqual({ value: undefined })
+  expect(s.widgets.filter((w) => w.key === PANEL).at(-1)?.placement).toBe('aboveEditor')
+  expect(s.live['openspec-board']).toBeUndefined()
+  expect(panel(s).join('\n')).not.toMatch(/\x1b/)
+  expect(s.customs).toEqual([]) // no overlay: the chat stays readable and the editor keeps the keyboard
+  expect(s.timers.filter((t) => t.ms === 3000 && !t.cleared && t.unrefd).length).toBe(1)
+  await board(s)
+  expect(panel(s)).toBeUndefined()
+  expect(s.live['openspec-board']).toEqual(['Ready to apply 1 · Apply 2 · Review 1'])
   expect(s.timers.filter((t) => t.ms === 3000).every((t) => t.cleared)).toBe(true)
 })
 
-test('overlay: unsupported card marked with its schema; archived recent 5 then all via a', async () => {
+test('panel: a header with a count per column, one line per card with bar and status', async () => {
+  const s = load(undefined, five)
+  await start(s)
+  await board(s)
+  expect(panel(s)).toEqual([
+    'Ready to apply (1)',
+    '  d  .......... 0/3',
+    'Apply (2)',
+    '  a  ###....... 1/3',
+    '  b  #######... 2/3',
+    'Review (1)',
+    '  c  ########## 3/3  needs review: ask the agent for changes or to archive',
+  ])
+})
+
+test('panel: lines are cut to the terminal width', async () => {
+  const s = makeStub()
+  five(s)
+  createExtension({ setInterval: s.setInterval, clearInterval: s.clearInterval, readFile: s.readFile, columns: () => 30 })(s.pi)
+  await start(s)
+  await board(s)
+  expect(panel(s).every((l) => l.length <= 28)).toBe(true)
+  expect(panel(s).at(-1)).toMatch(/…$/)
+})
+
+test('panel: unsupported card with its schema; archived recent 5, then all with /board all', async () => {
   const s = load(undefined, (x) => {
     x.projects.u = { completed: 0, total: 0, schemaName: 'other' }
     x.archived.push(...Array.from({ length: 7 }, (_, i) => `2026-01-0${i + 1}-old${i + 1}`))
   })
   await start(s)
   await board(s)
-  let text = screen(s).join('\n')
+  let text = panel(s).join('\n')
   expect(text).toContain('Archived (5)')
-  expect(text).toContain('old7')
-  expect(text).not.toContain('old2')
-  expect(text).toMatch(/Unsupported\n[> ] u \(unsupported schema: other\)/)
-  await keys(s, 'a')
-  expect(screen(s, 80).join('\n')).toContain('Archived (7)')
+  expect(text).toMatch(/Unsupported\n  u \(unsupported schema: other\)/)
+  expect(text).not.toContain('more (use')
+  await board(s, 'all')
+  expect(panel(s).join('\n')).toContain('Archived (7)')
+  await board(s, 'all')
+  expect(panel(s).join('\n')).toContain('Archived (5)')
+  await board(s)
+  expect(panel(s)).toBeUndefined()
+  await board(s, 'all') // opens a closed panel, already with all archived
+  expect(panel(s).join('\n')).toContain('Archived (7)')
 })
 
-test('document view: tabs in order, enter opens, scroll, tab switch, esc back then close', async () => {
+test('panel cap (16 in the TUI): archived cards are dropped first, headers and counts stay, a more line says how many', async () => {
+  const s = load(undefined, (x) => {
+    five(x)
+    for (const n of 'efg') x.projects[n] = { completed: 0, total: 3 }
+    x.archived.push(...Array.from({ length: 12 }, (_, i) => `2026-01-${String(i + 1).padStart(2, '0')}-old`))
+  })
+  await start(s)
+  await board(s, 'all')
+  const p = panel(s)
+  expect(p.length).toBe(16)
+  expect(p.filter((l) => /^\S/.test(l))).toEqual(['Ready to apply (4)', 'Apply (2)', 'Review (1)', 'Archived (12)', '... 8 more (use /board <change> to read one)'])
+  expect(p.filter((l) => l.includes('-old')).length).toBe(4) // the newest archived cards that still fit
+})
+
+test('panel cap (10 as a string[] outside the TUI, where pi cuts widgets at 10 lines)', async () => {
+  const s = load({ mode: 'rpc' }, (x) => {
+    five(x)
+    x.archived.push(...Array.from({ length: 5 }, (_, i) => `2026-01-0${i + 1}-old`))
+  })
+  await start(s)
+  await board(s)
+  expect(panel(s).length).toBe(10)
+  expect(panel(s).at(-1)).toBe('... 4 more (use /board <change> to read one)')
+})
+
+test('panel: no root shows the CLI message and the hint; summary rules stay', async () => {
+  const s = load(undefined, (x) => (x.noRoot = true))
+  await start(s)
+  expect(widget(s)).toContain('no root')
+  await board(s)
+  expect(panel(s)).toEqual(['No OpenSpec root found from the current directory. Run openspec init to create a root here.', 'Ask the agent to run `openspec init`.'])
+})
+
+test('panel: live update on events and on the poll while open', async () => {
+  const s = load(undefined, five)
+  await start(s)
+  await board(s)
+  s.projects.a.completed = 3
+  await s.fire('turn_end')
+  await s.flush()
+  expect(panel(s).join('\n')).toContain('Review (2)')
+  s.projects.d.completed = 3
+  await s.tick(3000)
+  expect(panel(s).join('\n')).toContain('Review (3)')
+  await s.fire('input', { text: '/skill:openspec-apply-change b', source: 'interactive' })
+  await s.flush()
+  expect(panel(s).join('\n')).toContain('running: Apply by main agent')
+  expect(s.live['openspec-board']).toBeUndefined() // the summary stays hidden while the panel is open
+})
+
+test('shutdown clears the panel and every timer, idempotently', async () => {
+  const s = load(undefined, five)
+  await start(s)
+  await board(s)
+  await s.fire('session_shutdown')
+  await s.fire('session_shutdown')
+  expect(s.live).toEqual({})
+  expect(s.timers.every((t) => t.cleared)).toBe(true)
+})
+
+test('/board completions: all plus known change names, active and archived', async () => {
+  const s = load(undefined, (x) => {
+    five(x)
+    x.archived.push('2026-01-01-old')
+  })
+  await start(s)
+  const names = async (p: string) => (await s.commands.board.getArgumentCompletions(p)).map((i: any) => i.value)
+  expect(await names('')).toEqual(['all', 'a', 'b', 'c', 'd', '2026-01-01-old'])
+  expect(await names('2026')).toEqual(['2026-01-01-old'])
+  expect(await names('z')).toEqual([])
+})
+
+test('/board <unknown> notifies and opens nothing', async () => {
+  const s = load(undefined, five)
+  await start(s)
+  await board(s, 'nonexistent')
+  expect(s.notifies).toEqual(['Unknown change: nonexistent'])
+  expect(s.customs).toEqual([])
+  expect(panel(s)).toBeUndefined()
+})
+
+test('/board <change>: documents overlay with tabs and scroll, esc closes it and stops its poll', async () => {
   const long = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n')
   const s = load({ rows: 20 }, (x) => {
     x.projects.a = { completed: 1, total: 3, docs: { 'proposal.md': '# P', 'design.md': '# D', 'tasks.md': long, 'specs/one/spec.md': 'S1', 'specs/two/spec.md': 'S2' } }
   })
   await start(s)
-  await board(s)
-  await keys(s, K.enter)
+  await docs(s, 'a')
+  expect(s.customs[0]).toEqual({ overlay: true, overlayOptions: { width: '90%', maxHeight: '85%', anchor: 'bottom-center', margin: { bottom: 6 } } })
   let v = screen(s)
   expect(v[0]).toBe('a')
   expect(v[1]).toBe('[Tasks]  Proposal  Design  one  two')
   expect(v[3]).toBe('line 0')
   await keys(s, K.down, K.down, K.down)
   expect(screen(s)[3]).toBe('line 3')
+  await keys(s, K.pgdn)
+  expect(screen(s)[3]).toBe('line 9')
   await keys(s, K.right)
   expect(screen(s)[1]).toBe('Tasks  [Proposal]  Design  one  two')
   expect(screen(s)[3]).toBe('# P')
-  await keys(s, K.left, K.esc) // back to Tasks, then out of the document
-  expect(screen(s)[0]).toBe('OpenSpec board')
-  expect(s.done).toBeUndefined()
+  expect(panel(s)).toBeUndefined() // the panel is not opened by it
   await keys(s, K.esc)
-  expect(s.done).toBeDefined()
+  expect(s.done).toEqual({ value: undefined })
+  expect(s.timers.filter((t) => t.ms === 3000).every((t) => t.cleared)).toBe(true)
 })
 
-test('document view: scroll is clamped to the document and bounded by the screen', async () => {
+test('documents overlay: scroll is clamped to the document and bounded by the screen', async () => {
   const s = load({ rows: 20 }, (x) => {
     x.projects.a = { completed: 1, total: 3, docs: { 'tasks.md': Array.from({ length: 40 }, (_, i) => `l${i}`).join('\n') } }
   })
   await start(s)
-  await board(s)
-  await keys(s, K.enter)
+  await docs(s, 'a')
   for (let i = 0; i < 20; i++) await keys(s, K.pgdn)
   const v = screen(s)
   expect(v.at(-2)).toBe('l39')
   expect(v.length).toBeLessThanOrEqual(14)
 })
 
-test('document view: only files inside the change, error text on unreadable, archived not read', async () => {
+test('documents overlay: only files inside the change, error text on unreadable; archived not read', async () => {
   const s = load(undefined, (x) => {
     x.projects.a = { completed: 1, total: 3, docs: { 'tasks.md': 'T' } }
     x.archived.push('2026-01-01-old')
@@ -181,13 +298,13 @@ test('document view: only files inside the change, error text on unreadable, arc
     return { ...r, stdout: JSON.stringify(j) }
   }
   await start(s)
-  await board(s)
-  await keys(s, K.enter)
+  await docs(s, 'a')
   expect(screen(s)[1]).toBe('[Tasks]  Design')
   await keys(s, K.right)
   expect(screen(s).join('\n')).toContain('Could not read /work/openspec/changes/a/design.md: ENOENT')
   expect(s.reads.every((p) => p.startsWith('/work/openspec/changes/a/'))).toBe(true)
-  await keys(s, K.esc, K.down, K.enter) // archived card
+  await keys(s, K.esc)
+  await docs(s, '2026-01-01-old') // archived: found through the archived list, not loaded as a card
   expect(screen(s).join('\n')).toContain('Documents are not shown for archived changes.')
   expect(s.reads.length).toBe(2)
 })
@@ -200,14 +317,19 @@ test('read-only: shell characters stay one argv element; only list/status run', 
 })
 
 const drive = async (s: ReturnType<typeof makeStub>) => (await start(s), s)
-const marker = (s: ReturnType<typeof makeStub>) => (async () => (await board(s), screen(s).join('\n')))()
+const marker = async (s: ReturnType<typeof makeStub>) => {
+  await board(s)
+  const t = panel(s).join('\n')
+  await board(s) // close again
+  return t
+}
 
 test('input: /skill:openspec-apply-change on Ready to apply shows running Apply by main agent', async () => {
   const s = await drive(load(undefined, five))
   await s.fire('input', { text: '/skill:openspec-apply-change d', source: 'interactive' })
   await s.flush()
   expect(widget(s)).toBe('Apply 3 · Review 1')
-  expect(await marker(s)).toMatch(/Apply \(3\)[^]*\n[> ] d\n {4}#?\.* ?0\/3\n {4}running: Apply by main agent/)
+  expect(await marker(s)).toMatch(/Apply \(3\)[^]*\n  d  [#.]+ 0\/3  running: Apply by main agent/)
 })
 
 test('input: other phase shows a running line without moving; unknown, bare and mid-sentence mark nothing', async () => {
@@ -216,7 +338,6 @@ test('input: other phase shows a running line without moving; unknown, bare and 
   await s.flush()
   expect(widget(s)).toBe('Ready to apply 1 · Apply 2 · Review 1')
   expect(await marker(s)).toContain('running: Archive by main agent')
-  await keys(s, K.esc)
   const t = await drive(load(undefined, five))
   for (const text of ['/skill:openspec-apply-change nope', '/skill:openspec-apply-change', 'use /skill:openspec-apply-change d', '/skill:grill d', 'hello'])
     await t.fire('input', { text, source: 'interactive' })
@@ -233,7 +354,6 @@ test('Agent tool_call naming the skill and a change marks it by subagent; finish
   await s.flush()
   expect(widget(s)).toBe('Apply 3 · Review 1')
   expect(await marker(s)).toContain('running: Apply by subagent')
-  await keys(s, K.esc)
   s.projects.d.completed = 2
   s.emit('subagents:completed', { id: 'x', type: 'general-purpose', description: 'apply d', status: 'completed' })
   await s.flush()
@@ -274,7 +394,6 @@ test('two spawns: the finish event matches the right marker', async () => {
   const t = await marker(s)
   expect(t).toContain('running: Apply by subagent')
   expect(t).toContain('no progress yet (Apply, subagent)')
-  expect(t.indexOf('d\n    #?')).toBeDefined()
 })
 
 test('no finish event: after agent_end with unchanged state the card shows no progress yet', async () => {
@@ -305,7 +424,6 @@ test('nicobailon subagent tool, a non-apply Agent prompt, an unknown name mark n
   await s.fire('tool_call', { toolName: 'Agent', input: {} })
   await s.flush()
   expect(await marker(s)).not.toContain('running: ')
-  await keys(s, K.esc)
   await s.fire('input', { text: '/skill:openspec-apply-change d', source: 'interactive' })
   await s.flush()
   expect(widget(s)).toBe('Apply 3 · Review 1')
@@ -321,10 +439,10 @@ test('session_start twice without shutdown does not stack timers or listeners', 
   expect(s.unsubs).toBe(4) // two listeners, stopped by the second start and by shutdown
 })
 
-test('overlay lines are framed and padded to the same width (an overlay is drawn over the screen)', async () => {
+test('documents overlay lines are framed and padded to the same width (an overlay is drawn over the screen)', async () => {
   const s = load(undefined, five)
   await start(s)
-  await board(s)
+  await docs(s, 'a')
   const lines = s.comp.render(60) as string[]
   expect(new Set(lines.map((l) => l.length))).toEqual(new Set([60]))
   expect(lines[0]).toMatch(/^┌─+┐$/)
