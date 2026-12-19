@@ -1,0 +1,14 @@
+{
+  "name": "openspec-kanbanboard",
+  "owner": {
+    "name": "ryuugamineraito"
+  },
+  "description": "OpenSpec kanban board for Claude Code",
+  "plugins": [
+    {
+      "name": "openspec-board",
+      "source": "./",
+      "description": "Read-only kanban board of OpenSpec changes for Claude Code"
+    }
+  ]
+}

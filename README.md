@@ -8,8 +8,16 @@ Requires Claude Code v2.1.304 or later, the `openspec` CLI on PATH, and a projec
 
 ```bash
 claude --plugin-dir /path/to/openspec_kanbanboard      # try it for one session
-# or install it as a plugin from a marketplace that lists this folder
 ```
+
+To install it for every project (this repo is its own marketplace):
+
+```bash
+claude plugin marketplace add ryuugamineraito/openspec-kanbanboard   # or a local path to this folder
+claude plugin install openspec-board@openspec-kanbanboard --scope user
+```
+
+Restart Claude Code afterwards. Update later with `claude plugin marketplace update openspec-kanbanboard`.
 
 In the session, run `/board`. The pane shows the columns Propose, Ready to apply, Apply, Review and Done (and Archived after "Show archived"). Esc closes it. The board refreshes every 3 seconds while the pane is open and after each main-session turn; nothing runs while it is closed.
 
