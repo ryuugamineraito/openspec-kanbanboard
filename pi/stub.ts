@@ -21,6 +21,10 @@ export function makeStub(o: { hasUI?: boolean; mode?: 'tui' | 'rpc' | 'json' | '
     notifies: [] as string[],
     customs: [] as any[],
     unsubs: 0,
+    width: 80, // terminal width a component widget is rendered at
+    selects: [] as { title: string; options: string[] }[],
+    pick: ((o: string[]) => o[0]) as (o: string[]) => string | undefined,
+    renders: {} as Record<string, () => void>, // re-render a mounted component widget (what requestRender does)
     timers: [] as { f: () => void; ms: number; cleared: boolean; unrefd: boolean }[],
     missing: false as boolean | 'code',
     noRoot: false,
@@ -71,12 +75,22 @@ export function makeStub(o: { hasUI?: boolean; mode?: 'tui' | 'rpc' | 'json' | '
     mode: o.mode ?? 'tui',
     cwd: '/work',
     ui: {
-      setWidget: (key: string, content: string[] | (() => { render(w: number): string[] }) | undefined, opts?: any) => {
-        const lines = typeof content === 'function' ? content().render(80) : content // a component widget is drawn like pi does
-        s.widgets.push({ key, lines, placement: opts?.placement })
-        if (lines) s.live[key] = lines
-        else delete s.live[key]
+      setWidget: (key: string, content: string[] | ((tui: any, theme: any) => { render(w: number): string[] }) | undefined, opts?: any) => {
+        delete s.renders[key]
+        let comp: { render(w: number): string[] } | undefined
+        const draw = () => {
+          const lines = comp ? comp.render(s.width) : (content as string[] | undefined)
+          s.widgets.push({ key, lines, placement: opts?.placement })
+          if (lines) s.live[key] = lines
+          else delete s.live[key]
+        }
+        if (typeof content === 'function') {
+          comp = content({ requestRender: () => void s.renders[key]?.() }, THEME) // a component widget is mounted like pi does
+          s.renders[key] = draw
+        }
+        draw()
       },
+      select: async (title: string, options: string[]) => (s.selects.push({ title, options }), s.pick(options)),
       setStatus: () => {},
       notify: (m: string, _type?: string) => s.notifies.push(m),
       // Runs the factory like pi does and keeps the component; resolves when done() is called.
@@ -115,6 +129,14 @@ export function makeStub(o: { hasUI?: boolean; mode?: 'tui' | 'rpc' | 'json' | '
     flush,
   })
 }
+
+// Fake theme: real SGR codes so tests can see color and bold; names map to distinct codes.
+const NAMES = ['mdLink', 'success', 'warning', 'accent', 'muted', 'error', 'dim']
+export const THEME = {
+  fg: (c: string, t: string) => `\x1b[3${NAMES.indexOf(c)}m${t}\x1b[39m`,
+  bold: (t: string) => `\x1b[1m${t}\x1b[22m`,
+}
+export const strip = (t: string) => t.replace(/\x1b\[[0-9;]*m/g, '')
 
 export const KEYS: Record<string, string> = {
   'tui.select.up': '\x1b[A', 'tui.select.down': '\x1b[B', 'tui.select.confirm': '\r', 'tui.select.cancel': '\x1b',

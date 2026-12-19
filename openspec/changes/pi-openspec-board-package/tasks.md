@@ -70,3 +70,17 @@
 - [x] 10.10 Real session: after `/reload` there is one summary line and `/board` still works (timers across a reload are not observable from outside)
 - [x] 10.11 Real session: pi cuts a `string[]` widget at 10 lines, so a 16-line cap needs a component widget; verify the TUI shows all 6 archived cards under `/board all` (observed)
 - [ ] 10.12 Look and readability of the panel and its spacing on the user's own terminal and theme (needs a human eye)
+
+## 11. Claude-like board panel (specs: pi-board; design decision 12)
+
+- [x] 11.1 Code: panel open by default after the first refresh with a root (hidden by `/board`, not reopened by refreshes, reset at `session_start`), all columns always with `(0)`, bordered colored boxes via the injected theme, side by side from 100 columns and stacked below, per-column row budget with `+N more`, Archived names flowing in one box; verify with `claude plugin test .` green
+- [x] 11.2 Code: `/board open` with `ctx.ui.select` and the existing documents overlay, `open` in completions, refresh on `tool_execution_end` (write, edit, bash), `subagents:started|completed|failed`, `session_start`, and a poll that survives a throwing call; verify with tests (shortcut not bound: `registerShortcut` is typed but free key combinations depend on the terminal)
+- [x] 11.3 Tests: auto-open, no auto-open without root or after hiding, all columns with one change, 100/99 threshold and exact line widths at several widths, equal box widths, SGR colors and bold, truncation, per-column budget wide and stacked, archived flow and `/board all`, running/refusal colors, rpc plain text, picker choose/cancel/empty/rpc, every refresh trigger, a failing poll recovering (105 pass, was 96; Claude tests untouched)
+- [x] 11.4 Specs: pi-board updated (open by default, all columns, boxes and colors, cards, side by side, budget, live triggers, picker); verify `openspec validate pi-openspec-board-package --strict` and `claude-code-openspec-board-mod --strict` pass
+- [x] 11.5 README pi section describes the panel, colors (need a color terminal), `/board`, `/board open`, `/board all`, `/board <change>`; verify by reading it against the specs
+- [x] 11.6 Real session (pi 1.10.0, tmux, 150 columns, scratch project): the panel is there at start without typing, four boxes plus Archived with `Propose (0)` empty, SGR colors per box (blue, green, yellow, magenta), typing in the editor works
+- [x] 11.7 Real session: 90 columns shows the stacked layout; a resize from 150 to 90 re-lays out by itself; a project with one change shows three empty `(0)` boxes; 14 cards in one column stay within 17 lines with `+8 more`
+- [x] 11.8 Real session: `/board` hides it and the summary returns, `/board` shows it again; `/board open` lists the cards, choosing one opens the documents overlay and Esc closes it
+- [x] 11.9 Real session: a task ticked externally shows within 6 s, and after one real agent turn (`Reply with exactly one word: ok`) the panel is still shown and a later tick shows within 6 s; after `/reload` exactly one panel remains and still updates
+- [ ] 11.10 Look and readability of the boxes, colors and spacing on the user's own terminal and theme (needs a human eye)
+

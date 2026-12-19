@@ -36,31 +36,76 @@ The extension SHALL show a one-line plain-text widget under the editor with the 
 - **WHEN** the session shuts down
 - **THEN** every timer the extension started is stopped
 
-### Requirement: The board command toggles a read-only panel above the editor
-The `/board` command without an argument SHALL toggle a live panel above the editor (a widget placed above the editor, not an overlay). Per non-empty column (Propose, Ready to apply, Apply, Review, Archived, and Unsupported when present) it SHALL show a header with the card count and one line per card, in plain text without color, cut to the terminal width.
+### Requirement: The board is a panel above the editor that is open by default
+With an OpenSpec root and a UI, the extension SHALL open the board as a live widget above the editor (not an overlay) at session start and after a reload, without a command. `/board` SHALL hide it for the session and show it again on the next run; a refresh SHALL NOT reopen a hidden panel. Without a root it SHALL NOT open by itself.
 
-#### Scenario: Open and close
+#### Scenario: Open without typing
+- **WHEN** a session starts in a project with an OpenSpec root
+- **THEN** the panel is shown above the editor, the summary line is hidden and polling is running
+
+#### Scenario: Hide and show
 - **WHEN** the user runs `/board` and then `/board` again
-- **THEN** the panel appears above the editor and then disappears, and polling stops
+- **THEN** the panel disappears with the summary line back under the editor and polling stopped, and then appears again
 
-#### Scenario: Content
-- **WHEN** a card has 3 of 8 tasks complete and one more card is in Review
-- **THEN** its column header shows the count and its line shows the name, a progress bar and `3/8`, and the Review card shows a "needs review: ask the agent for changes or to archive" line
+#### Scenario: Reload
+- **WHEN** extensions are reloaded
+- **THEN** exactly one panel is shown
 
-#### Scenario: Running and unsupported cards
-- **WHEN** a card has a running marker or uses an unsupported schema
-- **THEN** its line shows the running hint, or the schema name marked unsupported
+#### Scenario: No root
+- **WHEN** the project has no OpenSpec root
+- **THEN** no panel opens by itself and the summary line shows the no-root text
 
-### Requirement: The panel is capped and live
-The panel SHALL be capped (16 lines in the terminal UI, 10 where pi cuts widgets): when cards do not fit, the last cards SHALL be dropped (Archived first) and never a header or its count, and a final line SHALL read `... N more (use /board <change> to read one)`. It SHALL refresh on the same triggers as the widget and poll the CLI every few seconds only while it is open.
+### Requirement: The panel shows all columns as bordered, colored boxes
+The panel SHALL always show Propose, Ready to apply, Apply and Review, empty ones with `(0)`, and an Archived box (Unsupported in its own box when present). Each column is one box with box-drawing borders and a bold title `Name (n)` in the phase color (Propose blue, Ready to apply cyan, Apply yellow, Review magenta, Archived gray, mapped to the nearest pi theme colors). Color is never the only signal. In rpc mode the panel stays plain text, stacked, at most 10 lines.
 
-#### Scenario: Cap
-- **WHEN** there are more cards than fit the cap
-- **THEN** archived cards are dropped first, every column header keeps its count, and the last line says how many are not shown and to use `/board <change>`
+#### Scenario: One change, all columns
+- **WHEN** a project has a single active change and no other
+- **THEN** four boxes are shown, three of them titled `(0)` and empty, and Archived below
 
-#### Scenario: Live update
-- **WHEN** a turn ends or a running marker changes while the panel is open
-- **THEN** the panel shows the new state
+#### Scenario: Colors
+- **WHEN** the panel is drawn in the terminal UI
+- **THEN** each box border and title carry the phase color and the titles are bold
+
+#### Scenario: rpc mode
+- **WHEN** pi runs in rpc mode
+- **THEN** the panel is plain text without box characters and at most 10 lines
+
+### Requirement: Cards show bar, count and status with their own colors
+A card SHALL be a bold name line, then its bar and `x/y` (or artifacts or ready-to-apply text), then where they apply a bold magenta `needs review: ask the agent for changes or to archive`, a yellow `running: ...` line or a red `no progress yet (...)` line.
+
+#### Scenario: Running and refused
+- **WHEN** a card has a running marker, and later the turn ends without progress
+- **THEN** its line is yellow while running and red as "no progress yet"
+
+### Requirement: Columns sit side by side when the terminal is wide enough
+From a terminal width of 100 the four columns SHALL be side by side in equal-width boxes (at most one cell apart) with Archived full width below; under 100 they SHALL be stacked with one line per card. Every line SHALL be exactly the terminal width, over-long content cut with an ellipsis, and the layout SHALL follow the current width without any action after a resize. Archived names flow inside their box.
+
+#### Scenario: Wide
+- **WHEN** the terminal is 150 columns wide
+- **THEN** the four columns are in one row of boxes and Archived is below
+
+#### Scenario: Narrow
+- **WHEN** the terminal is 90 columns wide
+- **THEN** the boxes are stacked and a card is one line
+
+#### Scenario: Resize
+- **WHEN** the terminal is made narrower or wider while the panel is open
+- **THEN** the next draw uses the new layout
+
+#### Scenario: Truncation
+- **WHEN** a name or status is longer than its box
+- **THEN** it ends with an ellipsis and no line is longer than the terminal width
+
+### Requirement: The panel is capped with a budget per column
+In the terminal UI the panel SHALL be at most 18 lines (30 with `/board all`). The rows SHALL be shared so that no column starves another: every non-empty column keeps at least one row, rows beyond that go to Apply, Review, Ready to apply and Propose in turn, and Archived gets what is left (at least one line). Cards that do not fit become `+N more` inside that column, and every title keeps its full count.
+
+#### Scenario: Many cards in one column
+- **WHEN** 14 changes are in Ready to apply, one in Apply and one in Review
+- **THEN** the panel stays within 18 lines, Apply and Review still show their cards and Ready to apply ends with `+N more`
+
+#### Scenario: Archived gives way first
+- **WHEN** the rows are short
+- **THEN** archived names are reduced to fewer lines with `+N more` before any Apply or Review card is dropped
 
 ### Requirement: The panel does not cover the chat or take the keyboard
 The list SHALL NOT be an overlay: while the panel is open the chat above it SHALL stay readable and the user SHALL be able to keep typing in the editor (the panel takes no focus).
@@ -91,6 +136,17 @@ While the panel is open, the one-line summary widget under the editor SHALL be h
 - **WHEN** the panel is closed and the user runs `/board all`
 - **THEN** the panel opens already showing all archived changes
 
+### Requirement: `/board open` picks a change from pi's selector
+`/board open` SHALL show pi's own selector listing every card as `name  (Column x/y)` (no `x/y` without tasks), in column order, and choosing one SHALL open that change's documents overlay; cancelling opens nothing. The panel itself cannot take focus, so cards are chosen in the selector. Without cards a notice says so; outside the terminal UI the same notice as for documents is shown.
+
+#### Scenario: Pick
+- **WHEN** the user runs `/board open` and chooses `a  (Apply 1/3)`
+- **THEN** the documents overlay of `a` opens and Esc closes it
+
+#### Scenario: Cancel
+- **WHEN** the selector is cancelled
+- **THEN** nothing opens
+
 ### Requirement: Change documents are opened by name in an overlay
 `/board <change>` with the name of a known change (active or archived) SHALL open only its documents in a short-lived overlay anchored bottom-center above the editor, with tabs Tasks (first), Proposal, Design and one per spec file (labeled by capability folder), rendered as markdown, only for files that exist. Arrow and page keys scroll, left and right switch tabs, Esc closes it, and it polls only while open. It SHALL open only when pi runs its terminal UI.
 
@@ -99,11 +155,11 @@ While the panel is open, the one-line summary widget under the editor SHALL be h
 - **THEN** an overlay opens with tabs Tasks, Proposal, Design and one per spec, Tasks selected, and Esc closes it
 
 ### Requirement: The board command completes names and rejects unknown ones
-The `/board` argument SHALL offer `all` and the names of the known active and archived changes as completions, and an unknown name SHALL show the notice `Unknown change: <name>` and open nothing.
+The `/board` argument SHALL offer `open`, `all` and the names of the known active and archived changes as completions, and an unknown name SHALL show the notice `Unknown change: <name>` and open nothing.
 
 #### Scenario: Completions
 - **WHEN** the user completes the argument of `/board`
-- **THEN** `all` and the names of the active and archived changes are offered
+- **THEN** `open`, `all` and the names of the active and archived changes are offered
 
 #### Scenario: Unknown name
 - **WHEN** the user runs `/board nonexistent`
@@ -154,7 +210,7 @@ A change whose `schemaName` is not `spec-driven` SHALL be shown as unsupported w
 - **THEN** it is listed as unsupported with that schema's name
 
 ### Requirement: The extension is safe without a UI
-When pi runs without a UI (print or JSON mode), the extension SHALL NOT throw: UI calls are skipped, and no timer is started for the widget. The documents overlay SHALL be opened only when pi runs its terminal UI (`ctx.mode` is `tui`); in rpc mode, where `hasUI` is true but custom components are not shown, the panel is a plain text widget and `/board <change>` shows a short notice, and neither SHALL throw.
+When pi runs without a UI (print or JSON mode), the extension SHALL NOT throw: UI calls are skipped, and no timer is started for the widget. The documents overlay SHALL be opened only when pi runs its terminal UI (`ctx.mode` is `tui`); in rpc mode, where `hasUI` is true but custom components are not shown, the panel is a plain text widget and `/board <change>` and `/board open` show a short notice, and neither SHALL throw.
 
 #### Scenario: Print mode
 - **WHEN** the session starts with no UI
