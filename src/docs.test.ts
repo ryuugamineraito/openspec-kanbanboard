@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { docTabs, insideRoot } from './docs.ts'
+import { docTabs, insideRoot, loadTabs, readDoc } from './docs.ts'
 
 const R = '/w/openspec/changes/c'
 
@@ -31,4 +31,16 @@ test('docTabs drops paths outside the change root and tolerates missing fields',
   expect(tabs.map((t) => t.label)).toEqual(['a'])
   expect(docTabs({})).toEqual([])
   expect(docTabs({ changeRoot: R })).toEqual([])
+})
+
+test('loadTabs reads only paths inside the change root; readDoc turns a failed read into error text', async () => {
+  const st = status({ tasks: [`${R}/tasks.md`, `${R}/../x/tasks.md`], proposal: [`${R}-old/proposal.md`], design: ['tasks.md'], specs: ['/etc/passwd', `${R}/specs/a/spec.md`] })
+  const run = async () => ({ exitCode: 0, stdout: JSON.stringify(st), stderr: '' })
+  const tabs = await loadTabs(run, 'c')
+  expect(tabs.map((t) => t.path)).toEqual([`${R}/tasks.md`, `${R}/specs/a/spec.md`])
+  const reads: string[] = []
+  expect(await readDoc(async (p) => (reads.push(p), 'hi'), tabs[0].path)).toEqual({ text: 'hi', error: false })
+  expect(reads).toEqual([`${R}/tasks.md`])
+  const bad = await readDoc(async () => { throw new Error('ENOENT') }, '/p')
+  expect(bad).toEqual({ text: 'Could not read /p: ENOENT', error: true })
 })

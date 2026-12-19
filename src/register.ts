@@ -58,9 +58,9 @@ const shown = (c: Card, m?: Marker) => columnFor({ ...c.input, applyRunning: m?.
 async function loadDetail($: any, name: string, keepLabel?: string) {
   let next: Omit<Detail, 'name'>
   try {
-    const tabs = await loadTabs($, name)
+    const tabs = await loadTabs(run($), name)
     const sel = Math.max(0, tabs.findIndex((t) => t.label === keepLabel))
-    next = { tabs, sel, body: tabs.length ? await readDoc($, tabs[sel].path) : { text: 'No documents yet.', error: false } }
+    next = { tabs, sel, body: tabs.length ? await readDoc(read($), tabs[sel].path) : { text: 'No documents yet.', error: false } }
   } catch (err: any) {
     next = { tabs: [], sel: 0, body: { text: String(err?.message ?? err), error: true } }
   }
@@ -83,11 +83,14 @@ async function selectTab($: any, i: number) {
   const d = detail
   if (!d?.tabs[i]) return
   d.sel = i
-  const body = await readDoc($, d.tabs[i].path)
+  const body = await readDoc(read($), d.tabs[i].path)
   if (detail === d && d.sel === i) d.body = body
   redraw($)
 }
 
+// Adapters from Claude's $ to the host-independent core.
+const run = ($: any) => (argv: string[]) => $.process.run(argv)
+const read = ($: any) => (path: string): Promise<string> => $.fs.read(path)
 const redraw = ($: any) => $.ui.invalidate('ui.render')
 const saveMarkers = ($: any) => $.store.set('markers', markers)
 
@@ -113,7 +116,7 @@ function refresh($: any): Promise<void> {
 }
 
 async function refreshOnce($: any): Promise<void> {
-  const loaded = await loadCards($, showAllArchived)
+  const loaded = await loadCards(run($), showAllArchived)
   const next: Card[] = loaded.cards.map((c) => ({
     input: c,
     name: c.name,

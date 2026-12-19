@@ -49,6 +49,32 @@ Column headers and card borders are colored per phase (Propose blue, Ready to ap
 
 Mods are not sandboxed and run with your permissions. This one only runs `openspec list` (also with `--archived`) and `openspec status` (fixed argument shapes, the change name as a single argument, no shell), reads only the open change's own documents inside its folder, makes no network calls and submits no prompts. It writes only to its own store (transient running markers), never to your project.
 
+## pi
+
+The same read-only board also works in the pi coding agent (1.10 tested). It is a pi package: the root `package.json` has a `pi` key pointing at `pi/extension.ts`.
+
+```bash
+pi install git:github.com/ryuugamineraito/openspec-kanbanboard   # install (project-scoped installs need project trust)
+pi -e ./pi/extension.ts                                          # or try it for one session from a clone
+```
+
+Needs the `openspec` CLI on PATH and a project with an OpenSpec root, and uses the same column rules as above (Propose, Ready to apply, Apply, Review, Archived with the 5 newest; `spec-driven` only).
+
+- **Widget**: one plain-text line under the editor with the cards per column, for example `Apply 2 · Review 1` (Archived is not counted; no color needed). It refreshes after each agent turn and every 30 seconds while the session is running. With no changes, no root or no CLI it says so.
+- **`/board`**: opens an overlay with the cards grouped by column, a bar and `x/y`, the "needs review" line, and running hints. Keys: up/down move (or scroll in a document), enter opens a card, left/right (or tab) switch tabs, page up/down scroll, `a` toggles all archived, Esc goes back and then closes. The document view shows Tasks first, then Proposal, Design and one tab per spec as markdown. The overlay polls every 3 seconds only while it is open. In rpc mode `/board` only shows the widget text as a notification; in print and JSON mode nothing is drawn.
+- **Read-only**: no tool, no write, no key that changes a change. Ask the agent to propose, apply or archive and the card follows.
+- **Running hints**: a typed `/skill:openspec-apply-change <change>` (or the propose, update-change, sync-specs, archive-change skills) marks that change as running. With the optional companion below, an `Agent` call whose prompt names `openspec-apply-change` and a change is marked "running: Apply by subagent". The `subagents:completed` and `subagents:failed` events end it by matching the call's `description`; when nothing changed the card shows "no progress yet".
+
+Security: pi extensions are not sandboxed and run with your permissions. This one only runs `openspec list` (also `--archived`) and `openspec status --change <name>` with `--json` through an argv array (no shell, the change name is one argument), reads only paths inside the change's own folder, makes no network calls, registers no tool and writes nothing.
+
+### Optional companion: subagents
+
+```bash
+pi install npm:@tintinweb/pi-subagents   # pi >= 1.1.0
+```
+
+The board works fine without it. Detection of subagent applies depends on that package's `Agent` tool and `subagents:*` event names, which may change between versions (checked against 0.27). `nicobailon/pi-subagents` uses a different tool and events and is not supported in this version.
+
 ## Tests
 
-`claude plugin test` runs the `*.test.ts` files.
+`claude plugin test .` runs the `*.test.ts` files, including the pi ones (`pi/board.test.ts` runs the pi code against a stub of pi's API, `pi/stub.ts`). `pi/board.ts` holds the logic and must stay free of `node:` and dynamic imports for that; `pi/extension.ts` is the thin entry that injects pi's own modules.

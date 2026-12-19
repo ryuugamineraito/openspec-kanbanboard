@@ -6,7 +6,7 @@ const status = (schemaName: string) => ({ schemaName, artifacts: [{ id: 'proposa
 
 function fake(handler: (argv: string[]) => any) {
   const calls: string[][] = []
-  return { calls, $: { process: { run: async (argv: string[]) => (calls.push(argv), handler(argv)) } } }
+  return { calls, $: async (argv: string[]) => (calls.push(argv), handler(argv)) }
 }
 
 test('parses list and status fields, change name is one argv element', async () => {
@@ -49,7 +49,7 @@ test('no OpenSpec root shows the CLI message and fix', async () => {
 })
 
 test('missing binary reports OpenSpec not available', async () => {
-  const $ = { process: { run: async () => { throw new Error('spawn openspec ENOENT') } } }
+  const $ = async () => { throw new Error('spawn openspec ENOENT') }
   const r = await loadCards($, false)
   expect(r.error).toContain('OpenSpec not available')
   expect(r.noRoot).toBe(false)
@@ -64,4 +64,10 @@ test('unparseable output is a clear error', async () => {
 test('other CLI errors are not no-root', async () => {
   const { $ } = fake(() => ({ exitCode: 1, stdout: '', stderr: 'boom' }))
   expect((await loadCards($, false)).noRoot).toBe(false)
+})
+
+test('a change name with shell characters is one argv element', async () => {
+  const { $, calls } = fake((argv) => (argv.includes('--archived') ? ok({ changes: [] }) : argv[1] === 'list' ? ok({ changes: [{ name: 'a; rm -rf $HOME `x`' }] }) : ok(status('spec-driven'))))
+  await loadCards($, false)
+  expect(calls[1]).toEqual(['openspec', 'status', '--change', 'a; rm -rf $HOME `x`', '--json'])
 })

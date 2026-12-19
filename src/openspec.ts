@@ -2,14 +2,16 @@ import type { ColumnInput } from './columns.ts'
 
 export type RawCard = ColumnInput & { name: string }
 export type Loaded = { error: string | null; noRoot?: boolean; cards: RawCard[] }
+export type Run = (argv: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>
+export type ReadFile = (path: string) => Promise<string>
 class NoRootError extends Error {}
 
 // Only `openspec` is ever run, with the change name as a single argv element (no shell).
-export async function openspec($: any, args: string[]): Promise<any> {
+export async function openspec(run: Run, args: string[]): Promise<any> {
   const argv = ['openspec', ...args]
   let r
   try {
-    r = await $.process.run(argv)
+    r = await run(argv)
   } catch (err: any) {
     throw new Error('OpenSpec not available: ' + String(err?.message ?? err))
   }
@@ -33,12 +35,12 @@ export async function openspec($: any, args: string[]): Promise<any> {
 // shortcut: cap of 5 recent archived, when to upgrade = if users want paging
 const RECENT_ARCHIVED = 5
 
-export async function loadCards($: any, showAllArchived: boolean): Promise<Loaded> {
+export async function loadCards(run: Run, showAllArchived: boolean): Promise<Loaded> {
   try {
-    const list = await openspec($, ['list', '--json'])
+    const list = await openspec(run, ['list', '--json'])
     const cards: RawCard[] = await Promise.all(
       (list.changes as any[]).map(async (c) => {
-        const s = await openspec($, ['status', '--change', c.name, '--json'])
+        const s = await openspec(run, ['status', '--change', c.name, '--json'])
         return {
           name: c.name,
           archived: false,
@@ -49,7 +51,7 @@ export async function loadCards($: any, showAllArchived: boolean): Promise<Loade
         }
       }),
     )
-    const arch = await openspec($, ['list', '--archived', '--json'])
+    const arch = await openspec(run, ['list', '--archived', '--json'])
     // Names are date-prefixed, so newest first is name descending.
     const names = (arch.changes as any[]).map((c) => (typeof c === 'string' ? c : c.name) as string).sort().reverse()
     for (const name of showAllArchived ? names : names.slice(0, RECENT_ARCHIVED)) {

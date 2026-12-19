@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { changeFromSkillText as s, changeFromSpawnPrompt as p } from './detect.ts'
+import { changeFromInput, changeFromSkillText as s, changeFromSpawnPrompt as p, SKILLS } from './detect.ts'
 
 const K = ['add-auth', 'add-auth-v2', 'beta']
 test('skill text: final ARGUMENTS line only', () => {
@@ -37,4 +37,15 @@ test('spawn prompt: equal distance is a tie, a non-change is ignored', () => {
   expect(p('openspec-apply-change for `docs-site`, parallel to `ui-redesign`', TWO)).toBe('ui-redesign')
   expect(p('openspec-apply-change for `docs-site`', TWO)).toBeNull()
   expect(p('Another agent handles `ui-redesign`. Use openspec-apply-change for `docs-site`', TWO)).toBe('ui-redesign') // known limit: the nearest known name wins
+})
+
+test('changeFromInput takes the final token of an openspec skill command', () => {
+  const names = ['x', 'x-2']
+  expect(changeFromInput('/skill:openspec-apply-change x', names)).toEqual({ skill: 'openspec-apply-change', change: 'x' })
+  expect(changeFromInput('/skill:openspec-archive-change  x-2  ', names)?.change).toBe('x-2')
+  for (const s of SKILLS) expect(changeFromInput(`/skill:${s} x`, names)?.skill).toBe(s)
+  expect(changeFromInput('/skill:openspec-apply-change nope', names)).toBeNull()
+  expect(changeFromInput('/skill:openspec-apply-change', names)).toBeNull()
+  expect(changeFromInput('/skill:other x', names)).toBeNull()
+  expect(changeFromInput('please run /skill:openspec-apply-change x', names)).toBeNull()
 })

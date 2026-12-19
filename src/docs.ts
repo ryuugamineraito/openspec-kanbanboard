@@ -1,4 +1,4 @@
-import { openspec } from './openspec.ts'
+import { openspec, type ReadFile, type Run } from './openspec.ts'
 
 export type Tab = { label: string; path: string }
 
@@ -27,14 +27,14 @@ export function docTabs(status: any): Tab[] {
   return [...one('Tasks', 'tasks'), ...one('Proposal', 'proposal'), ...one('Design', 'design'), ...specs]
 }
 
-export async function loadTabs($: any, name: string): Promise<Tab[]> {
-  return docTabs(await openspec($, ['status', '--change', name, '--json']))
+export async function loadTabs(run: Run, name: string): Promise<Tab[]> {
+  return docTabs(await openspec(run, ['status', '--change', name, '--json']))
 }
 
 // A read that fails (missing, over the fs limit) becomes the error text shown in place.
-export async function readDoc($: any, path: string): Promise<{ text: string; error: boolean }> {
+export async function readDoc(readFile: ReadFile, path: string): Promise<{ text: string; error: boolean }> {
   try {
-    return { text: await $.fs.read(path), error: false }
+    return { text: await readFile(path), error: false }
   } catch (err: any) {
     return { text: `Could not read ${path}: ${String(err?.message ?? err)}`, error: true }
   }

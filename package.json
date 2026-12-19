@@ -1,0 +1,5 @@
+{
+  "name": "openspec-kanbanboard",
+  "private": true,
+  "pi": { "extensions": ["./pi/extension.ts"] }
+}

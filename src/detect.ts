@@ -2,7 +2,7 @@
 export function changeFromSkillText(text: string, knownNames: string[]): string | null {
   const last = text.trimEnd().split('\n').pop() ?? ''
   const m = /^ARGUMENTS:(.*)$/.exec(last.trim())
-  const name = m?.[1].trim()
+  const name = m?.[1]?.trim()
   return name && knownNames.includes(name) ? name : null
 }
 
@@ -16,5 +16,16 @@ export function changeFromSpawnPrompt(prompt: string, knownNames: string[]): str
     return Math.min(...[...prompt.matchAll(re)].map((m) => Math.abs(m.index! - at)))
   }
   const hits = knownNames.map((n) => [n, dist(n)] as const).filter(([, d]) => d !== Infinity).sort((a, b) => a[1] - b[1])
-  return hits.length && (hits.length === 1 || hits[0][1] < hits[1][1]) ? hits[0][0] : null
+  const [first, second] = hits
+  return first && (!second || first[1] < second[1]) ? first[0] : null
+}
+
+export const SKILLS = ['openspec-apply-change', 'openspec-propose', 'openspec-update-change', 'openspec-sync-specs', 'openspec-archive-change']
+
+// pi: a typed `/skill:<openspec skill> ... <change>` line. The final token is the change; it must be known.
+export function changeFromInput(text: string, knownNames: string[]): { skill: string; change: string } | null {
+  const [, skill, rest] = /^\/skill:(\S+)(?:\s+(.*))?$/s.exec(text.trim()) ?? []
+  if (!skill || !SKILLS.includes(skill) || !rest) return null
+  const change = rest.trim().split(/\s+/).pop()!
+  return knownNames.includes(change) ? { skill, change } : null
 }
